@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fund-quant"
+version = "0.2.0"
+description = "China mutual fund quantitative data foundation"
+requires-python = ">=3.11"
+dependencies = [
+    "tushare==1.4.29",
+    "akshare==1.20.73",
+    "pandas==3.1.2",
+    "pyarrow==26.0.1",
+    "SQLAlchemy==2.1.9",
+    "alembic==1.20.1",
+    "psycopg[binary]==3.3.9",
+    "python-dotenv==1.2.4",
+    "requests==2.34.2",
+    "six==1.17.0",
+    "tenacity==9.2.1",
+    "APScheduler==3.11.3",
+    "streamlit==1.68.0",
+    "plotly==7.2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["fund_quant*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
