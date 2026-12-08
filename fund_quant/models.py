@@ -11,6 +11,8 @@ Milestone 3: periodic reports & metadata history — fund_share_scale, fund_stoc
 Milestone 4: reference data & exchange-traded fund market data — index_basic, index_daily,
              risk_free_rate, etf_daily (fund_daily + fund_adj), and derived
              etf_premium_discount (with calc_version, per HANDOFF §0.9).
+Milestone 5: deterministic versioned metrics — fund_metrics (10 trailing windows + peer ranks +
+             PIT descriptive fields + calc_params) and fund_yearly_return (calendar-year returns).
 
 Conventions
 - Dates from sources are stored as DATE; raw source strings kept where lossy.
@@ -680,4 +682,143 @@ class EtfPremiumDiscount(Base):
 
     __table_args__ = (
         Index("ix_etf_prem_trade_date", "trade_date"),
+    )
+
+
+# =====================================================================
+# Milestone 5: Deterministic versioned metrics (derived, HANDOFF §7 M5)
+# =====================================================================
+
+
+class FundMetrics(Base):
+    """Derived rolling-window metrics per `(ts_code, end_date, window, calc_version)`.
+
+    Ratios (returns, volatility, drawdowns, alpha, tracking_error, win_rate, money_7d_yield,
+    top10_holding_ratio, scale_change_*) are decimal ratios (e.g. 0.1234 = +12.34%).
+    Fee rates (`*_fee*_pct`) are annualized percentage points `%` (e.g. 1.20 = 1.20%/yr).
+    Full specification: `docs/metrics.md`.
+    """
+    __tablename__ = "fund_metrics"
+    ts_code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    end_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    window: Mapped[str] = mapped_column("window", String(16), primary_key=True)
+    calc_version: Mapped[str] = mapped_column(String(32), primary_key=True)
+
+    # Window status & actual aligned dates
+    is_money_fund: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
+    is_complete: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
+    is_stale: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
+    start_date: Mapped[date | None] = mapped_column(Date)
+    as_of_nav_date: Mapped[date | None] = mapped_column(Date)
+    cal_days: Mapped[int | None] = mapped_column(Integer)
+    obs_days: Mapped[int | None] = mapped_column(Integer)
+
+    # Return & risk metrics (decimal ratios; NULL for money funds or incomplete windows)
+    total_return: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    ann_return: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    volatility: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    downside_vol: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    max_drawdown: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    mdd_peak_date: Mapped[date | None] = mapped_column(Date)
+    mdd_trough_date: Mapped[date | None] = mapped_column(Date)
+    mdd_recovery_date: Mapped[date | None] = mapped_column(Date)
+    current_drawdown: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    rf_ann_mean: Mapped[Decimal | None] = mapped_column(Numeric(14, 8))
+    sharpe: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    sortino: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    calmar: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+
+    # Fixed-benchmark relative metrics (NO benchmark text parsing)
+    benchmark_code: Mapped[str | None] = mapped_column(String(32))
+    benchmark_name: Mapped[str | None] = mapped_column(String(128))
+    bmk_obs_days: Mapped[int | None] = mapped_column(Integer)
+    bmk_return: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    beta: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    alpha: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    tracking_error: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    info_ratio: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    monthly_win_rate: Mapped[Decimal | None] = mapped_column(Numeric(14, 8))
+    monthly_win_months: Mapped[int | None] = mapped_column(Integer)
+
+    # Money-market fund 7-day annualized yields (decimal ratios; NULL for non-money funds)
+    money_7d_yield_mean: Mapped[Decimal | None] = mapped_column(Numeric(14, 8))
+    money_7d_yield_latest: Mapped[Decimal | None] = mapped_column(Numeric(14, 8))
+
+    # Peer ranking within same (end_date, window, calc_version, peer_group)
+    # peer_percentile = peer_rank / peer_count (smaller = better; 0.01 = top 1%)
+    peer_group: Mapped[str | None] = mapped_column(String(80))
+    peer_rank: Mapped[int | None] = mapped_column(Integer)
+    peer_count: Mapped[int | None] = mapped_column(Integer)
+    peer_percentile: Mapped[Decimal | None] = mapped_column(Numeric(12, 8))
+
+    # PIT descriptive attributes (ann_date / ann_date_est <= end_date)
+    mgmt_fee_pct: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
+    cust_fee_pct: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
+    sales_fee_pct: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
+    total_fee_rate_pct: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
+    sales_fee_known: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
+    top10_holding_ratio: Mapped[Decimal | None] = mapped_column(Numeric(14, 8))
+    top10_report_date: Mapped[date | None] = mapped_column(Date)
+    mgr_tenure_years: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
+    mgr_count: Mapped[int | None] = mapped_column(Integer)
+    mgr_has_null_begin: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
+    latest_net_asset: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    latest_scale_date: Mapped[date | None] = mapped_column(Date)
+    scale_change_qoq: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    scale_change_yoy: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+
+    # Calculation parameters snapshot & timestamp
+    calc_params: Mapped[dict | None] = mapped_column(JSONB)
+    calculated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False,
+    )
+
+    __table_args__ = (
+        Index("ix_fund_metrics_end_win", "end_date", "window", "calc_version"),
+        Index("ix_fund_metrics_peer", "end_date", "window", "calc_version", "peer_group"),
+    )
+
+
+class FundYearlyReturn(Base):
+    """Derived calendar-year performance across all live & delisted funds (survivorship-bias free)."""
+    __tablename__ = "fund_yearly_return"
+    ts_code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    year: Mapped[int] = mapped_column(Integer, primary_key=True)
+    calc_version: Mapped[str] = mapped_column(String(32), primary_key=True)
+
+    is_money_fund: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
+    is_full_year: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
+    start_date: Mapped[date | None] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date)
+    cal_days: Mapped[int | None] = mapped_column(Integer)
+    obs_days: Mapped[int | None] = mapped_column(Integer)
+    total_return: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    volatility: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    max_drawdown: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    money_7d_yield_mean: Mapped[Decimal | None] = mapped_column(Numeric(14, 8))
+    peer_group: Mapped[str | None] = mapped_column(String(80))
+    peer_rank: Mapped[int | None] = mapped_column(Integer)
+    peer_count: Mapped[int | None] = mapped_column(Integer)
+    peer_percentile: Mapped[Decimal | None] = mapped_column(Numeric(12, 8))
+    as_of_date: Mapped[date] = mapped_column(Date, nullable=False)
+    calculated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False,
+    )
+
+    __table_args__ = (
+        Index("ix_fund_yearly_yr_peer", "year", "calc_version", "peer_group"),
     )

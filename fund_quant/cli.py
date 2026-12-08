@@ -9,7 +9,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-from .calc import etf_premium, m3_meta, nav_adj, validate_m2
+from .calc import etf_premium, m3_meta, metrics, nav_adj, validate_m2
 from .collect import market, master, nav, reports
 
 STEP_NAMES = [
@@ -25,6 +25,8 @@ STEP_NAMES = [
     # M4 (Tushare first, then raw ingest, then AkShare, then derived premium/discount & validation)
     "m4_ts_supp", "m4_ingest_index", "m4_ingest_shibor", "m4_ingest_etf",
     "m4_ak_rates", "m4_ak_indices", "m4_etf_daily_inc", "m4_premium", "m4_validate",
+    # M5 (deterministic versioned metrics & yearly returns)
+    "m5_metrics", "m5_peers",
 ]
 
 
@@ -209,6 +211,33 @@ def _run_step(step: str, args: argparse.Namespace):
         return etf_premium.validate_m4_quality(
             calc_version=args.calc_version or etf_premium.DEFAULT_CALC_VERSION,
         )
+    if step == "m5_metrics":
+        ed = None
+        if args.end_date:
+            s = args.end_date.replace("-", "")
+            ed = date(int(s[:4]), int(s[4:6]), int(s[6:8]))
+        return metrics.calculate_m5_metrics_all(
+            end_date=ed,
+            codes=codes,
+            calc_version=args.calc_version or metrics.DEFAULT_CALC_VERSION,
+        )
+    if step == "m5_peers":
+        from .db import get_engine
+        from sqlalchemy import text as _sa_text
+        eng = get_engine()
+        ver = args.calc_version or metrics.DEFAULT_CALC_VERSION
+        if args.end_date:
+            s = args.end_date.replace("-", "")
+            ed = date(int(s[:4]), int(s[4:6]), int(s[6:8]))
+        else:
+            with eng.connect() as c:
+                ed = c.execute(
+                    _sa_text("SELECT max(end_date) FROM fund_metrics WHERE calc_version = :v"),
+                    {"v": ver},
+                ).scalar()
+            if ed is None:
+                raise RuntimeError(f"fund_metrics has no rows for calc_version={ver!r}")
+        return metrics.update_peer_rankings(eng, end_date=ed, calc_version=ver)
     raise ValueError(f"unknown step: {step}")
 
 
@@ -222,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--retry-failed", action="store_true", help="Retry only failed keys in collect_task")
     ap.add_argument("--force", action="store_true", help="Ignore collect_task 'ok' checkpoints and rerun")
     ap.add_argument("--task-name", help="Override collect_task name (useful for isolated pilot runs)")
-    ap.add_argument("--calc-version", default=None, help="Override calc_version (nav_adj default v2, m4_premium default v1)")
+    ap.add_argument("--calc-version", default=None, help="Override calc_version (nav_adj default v2; m4_premium/m5_* default v1)")
     ap.add_argument("--years", help="Comma-separated YYYY years for AkShare M3 per-year collectors")
     args = ap.parse_args(argv)
 

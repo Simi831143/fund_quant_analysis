@@ -1,12 +1,13 @@
 """Generic DataFrame -> PostgreSQL upsert helpers (standard & high-throughput COPY upsert)."""
 from __future__ import annotations
 
+import json
 import math
 import uuid
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import Table, func
+from sqlalchemy import BigInteger, Integer, SmallInteger, Table, func
 from sqlalchemy.dialects.postgresql import insert
 
 from ..db import get_engine
@@ -70,13 +71,30 @@ def _bulk_copy_upsert(conn, table: Table, df: pd.DataFrame, cols: list[str],
     col_sql = ", ".join(f'"{c}"' for c in cols)
     conflict_sql = ", ".join(f'"{c}"' for c in conflict_cols)
 
+    int_flags = [
+        isinstance(table.columns[c].type, (Integer, BigInteger, SmallInteger))
+        for c in cols
+    ]
+
+    def _fmt_copy_val(v, is_int: bool):
+        if isinstance(v, (dict, list)):
+            return json.dumps(v, ensure_ascii=False, sort_keys=True, default=str)
+        cv = _clean(v)
+        if cv is None:
+            return None
+        if is_int and isinstance(cv, float):
+            if cv.is_integer():
+                return int(cv)
+            raise ValueError(f"Non-integer float {cv!r} for integer column")
+        return cv
+
     with raw_conn.cursor() as cur:
         cur.execute(
             f'CREATE TEMP TABLE "{tmp}" (LIKE "{table.name}" INCLUDING DEFAULTS) ON COMMIT DROP'
         )
         with cur.copy(f'COPY "{tmp}" ({col_sql}) FROM STDIN') as copy:
             for row in df[cols].itertuples(index=False, name=None):
-                copy.write_row(tuple(_clean(v) for v in row))
+                copy.write_row(tuple(_fmt_copy_val(v, is_i) for v, is_i in zip(row, int_flags)))
 
         if update:
             upd_parts = [f'"{c}" = EXCLUDED."{c}"' for c in cols if c not in conflict_cols]
@@ -109,12 +127,29 @@ def upsert(table: Table, df: pd.DataFrame, conflict_cols: list[str], update: boo
         if len(df) >= BULK_COPY_THRESHOLD and c.dialect.name == "postgresql":
             _bulk_copy_upsert(c, table, df, cols, conflict_cols, update)
             return
-        records = [
-            {col: _clean(v) for col, v in zip(cols, row)}
-            for row in df[cols].itertuples(index=False, name=None)
+        int_flags = [
+            isinstance(table.columns[c_name].type, (Integer, BigInteger, SmallInteger))
+            for c_name in cols
         ]
-        for i in range(0, len(records), CHUNK):
-            stmt = insert(table).values(records[i:i + CHUNK])
+        records = []
+        for row in df[cols].itertuples(index=False, name=None):
+            rec = {}
+            for col, v, is_i in zip(cols, row, int_flags):
+                if isinstance(v, (dict, list)):
+                    rec[col] = v
+                else:
+                    cv = _clean(v)
+                    if cv is not None and is_i and isinstance(cv, float):
+                        if cv.is_integer():
+                            cv = int(cv)
+                        else:
+                            raise ValueError(f"Non-integer float {cv!r} for integer column {col!r}")
+                    rec[col] = cv
+            records.append(rec)
+        # Guard PostgreSQL's 65,535 wire-protocol bind-parameter limit on wide tables
+        chunk_sz = max(1, min(CHUNK, 60_000 // max(1, len(cols))))
+        for i in range(0, len(records), chunk_sz):
+            stmt = insert(table).values(records[i:i + chunk_sz])
             if update:
                 upd = {col: stmt.excluded[col] for col in cols if col not in conflict_cols}
                 for ts_col in ("fetched_at", "calculated_at", "detected_at"):
