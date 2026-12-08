@@ -3,6 +3,11 @@
 Milestone 1: reference + fund master data + fetch metadata.
 Milestone 2: collect_task (resume checkpoints), fund_nav, fund_dividend, fund_split,
              fund_nav_adj (derived), data_quality_issue.
+Milestone 3: periodic reports & metadata history — fund_share_scale, fund_stock_holding,
+             fund_bond_holding, fund_industry_allocation, fund_asset_allocation,
+             fund_holder_structure, fund_fee_schedule, fund_history (SCD2),
+             fund_code_lineage, fund_meta_supplement; plus derived fund.main_code
+             and fund_manager.person_key.
 
 Conventions
 - Dates from sources are stored as DATE; raw source strings kept where lossy.
@@ -88,6 +93,9 @@ class Fund(FetchedMixin, Base):
     benchmark: Mapped[str | None] = mapped_column(Text)                 # performance benchmark text
     purc_startdate: Mapped[date | None] = mapped_column(Date)
     redm_startdate: Mapped[date | None] = mapped_column(Date)
+    # Derived share-class linkage (HANDOFF §6.5): deterministic main share ts_code; NULL if unresolved
+    main_code: Mapped[str | None] = mapped_column(String(16), index=True)
+    main_code_rule: Mapped[str | None] = mapped_column(String(64))
 
     __table_args__ = (
         Index("ix_fund_mgmt", "management"),
@@ -111,6 +119,11 @@ class FundManager(FetchedMixin, Base):
     begin_date: Mapped[date | None] = mapped_column(Date)
     end_date: Mapped[date | None] = mapped_column(Date)
     resume: Mapped[str | None] = mapped_column(Text)
+    # Derived inferred manager identity (HANDOFF §6.4): name + first fund company (no official ID in sources)
+    person_key: Mapped[str | None] = mapped_column(String(192), index=True)
+    person_key_inferred: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False,
+    )
     # NULLS NOT DISTINCT: begin_date can be blank; without this, reruns would duplicate such rows
     __table_args__ = (Index("uq_mgr", "ts_code", "name", "begin_date", unique=True,
                             postgresql_nulls_not_distinct=True),)
@@ -253,3 +266,297 @@ class DataQualityIssue(Base):
         ),
         Index("ix_dq_issue_rule_resolved", "rule", "resolved"),
     )
+
+
+# ---------------------------------------------------------------------------
+# Milestone 3: Periodic reports, fee schedule, SCD2 history, code lineage
+# ---------------------------------------------------------------------------
+
+class FundShareScale(FetchedMixin, Base):
+    """Fund share count, net asset scale, and subscription/redemption flows.
+
+    - Tushare `fund_share` (per-fund): `fd_share` in 万份 (`share_unit='万份'`), merged with
+      `fund_nav.net_asset` in 元 (`asset_unit='元'`), `source='tushare'`.
+    - AkShare `fund_scale_change_em` (market-wide aggregate, no per-fund param):
+      `ts_code='MARKET'`, `fd_share`/`purchase_share`/`redeem_share` in 亿份,
+      `net_asset` in 亿元, `source='akshare'`.
+    """
+    __tablename__ = "fund_share_scale"
+    ts_code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    end_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True, default="tushare")
+    ann_date: Mapped[date | None] = mapped_column(Date)
+    ann_date_est: Mapped[date | None] = mapped_column(Date)
+    ann_date_is_est: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
+    fd_share: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    share_unit: Mapped[str | None] = mapped_column(String(16))
+    net_asset: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    asset_unit: Mapped[str | None] = mapped_column(String(16))
+    purchase_share: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    redeem_share: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    fund_count: Mapped[int | None] = mapped_column(Integer)
+    fund_type: Mapped[str | None] = mapped_column(String(32))
+    market: Mapped[str | None] = mapped_column(String(8))
+
+    __table_args__ = (
+        Index("ix_fund_share_scale_end_date", "end_date"),
+    )
+
+
+class FundStockHolding(FetchedMixin, Base):
+    """Fund equity holdings (PIT: retains separate rows per ann_date for quarterly vs semi/annual reports).
+
+    - Tushare `fund_portfolio`: `mkv` in 元 (`mkv_unit='元'`), `amount` in 股 (`amount_unit='股'`).
+    - AkShare `fund_portfolio_hold_em` (cross-check / gap fill): `mkv` in 万元, `amount` in 万股,
+      `ann_date=NULL` with `ann_date_est` populated.
+    - Derived columns: `rank` (1-based within `(ts_code, end_date, ann_date, source)`) and `is_top10`.
+    """
+    __tablename__ = "fund_stock_holding"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    ts_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    ann_date: Mapped[date | None] = mapped_column(Date)
+    ann_date_est: Mapped[date | None] = mapped_column(Date)
+    ann_date_is_est: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    stock_name: Mapped[str | None] = mapped_column(String(128))
+    mkv: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    mkv_unit: Mapped[str | None] = mapped_column(String(8))
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    amount_unit: Mapped[str | None] = mapped_column(String(8))
+    stk_mkv_ratio: Mapped[Decimal | None] = mapped_column(Numeric(14, 4))
+    stk_float_ratio: Mapped[Decimal | None] = mapped_column(Numeric(14, 4))
+    rank: Mapped[int | None] = mapped_column(Integer)
+    is_top10: Mapped[bool | None] = mapped_column(Boolean)
+
+    __table_args__ = (
+        Index(
+            "uq_fund_stock_holding",
+            "ts_code", "end_date", "ann_date", "symbol", "source",
+            unique=True,
+            postgresql_nulls_not_distinct=True,
+        ),
+        Index("ix_fund_stock_holding_end_date", "end_date"),
+    )
+
+
+class FundBondHolding(FetchedMixin, Base):
+    """Fund bond holdings (AkShare `fund_portfolio_bond_hold_em`; mkv in 万元)."""
+    __tablename__ = "fund_bond_holding"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    ts_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    ann_date: Mapped[date | None] = mapped_column(Date)
+    ann_date_est: Mapped[date | None] = mapped_column(Date)
+    ann_date_is_est: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False,
+    )
+    bond_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    bond_name: Mapped[str | None] = mapped_column(String(128))
+    nav_ratio: Mapped[Decimal | None] = mapped_column(Numeric(14, 4))
+    mkv: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    mkv_unit: Mapped[str | None] = mapped_column(String(8))
+    rank: Mapped[int | None] = mapped_column(Integer)
+    quarter_label: Mapped[str | None] = mapped_column(String(64))
+
+    __table_args__ = (
+        Index(
+            "uq_fund_bond_holding",
+            "ts_code", "end_date", "ann_date", "bond_code", "source",
+            unique=True,
+            postgresql_nulls_not_distinct=True,
+        ),
+        Index("ix_fund_bond_holding_end_date", "end_date"),
+    )
+
+
+class FundIndustryAllocation(FetchedMixin, Base):
+    """Fund industry allocation (AkShare `fund_portfolio_industry_allocation_em` / CNINFO)."""
+    __tablename__ = "fund_industry_allocation"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    ts_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    ann_date: Mapped[date | None] = mapped_column(Date)
+    ann_date_est: Mapped[date | None] = mapped_column(Date)
+    ann_date_is_est: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False,
+    )
+    industry: Mapped[str] = mapped_column(String(128), nullable=False)
+    nav_ratio: Mapped[Decimal | None] = mapped_column(Numeric(14, 4))
+    mkv: Mapped[Decimal | None] = mapped_column(Numeric(24, 6))
+    mkv_unit: Mapped[str | None] = mapped_column(String(8))
+    rank: Mapped[int | None] = mapped_column(Integer)
+
+    __table_args__ = (
+        Index(
+            "uq_fund_industry_alloc",
+            "ts_code", "end_date", "ann_date", "industry", "source",
+            unique=True,
+            postgresql_nulls_not_distinct=True,
+        ),
+        Index("ix_fund_industry_alloc_end_date", "end_date"),
+    )
+
+
+class FundAssetAllocation(FetchedMixin, Base):
+    """Fund asset allocation (stock/bond/cash/etc. ratios from AkShare Xueqiu / CNINFO)."""
+    __tablename__ = "fund_asset_allocation"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    ts_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    ann_date: Mapped[date | None] = mapped_column(Date)
+    ann_date_est: Mapped[date | None] = mapped_column(Date)
+    ann_date_is_est: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False,
+    )
+    asset_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    ratio: Mapped[Decimal | None] = mapped_column(Numeric(14, 4))
+    mkv: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    mkv_unit: Mapped[str | None] = mapped_column(String(8))
+
+    __table_args__ = (
+        Index(
+            "uq_fund_asset_alloc",
+            "ts_code", "end_date", "ann_date", "asset_type", "source",
+            unique=True,
+            postgresql_nulls_not_distinct=True,
+        ),
+        Index("ix_fund_asset_alloc_end_date", "end_date"),
+    )
+
+
+class FundHolderStructure(FetchedMixin, Base):
+    """Institutional / retail / internal holder ratios (`ts_code='MARKET'` for `fund_hold_structure_em`)."""
+    __tablename__ = "fund_holder_structure"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    ts_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    ann_date: Mapped[date | None] = mapped_column(Date)
+    ann_date_est: Mapped[date | None] = mapped_column(Date)
+    ann_date_is_est: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False,
+    )
+    inst_ratio: Mapped[Decimal | None] = mapped_column(Numeric(14, 4))
+    retail_ratio: Mapped[Decimal | None] = mapped_column(Numeric(14, 4))
+    internal_ratio: Mapped[Decimal | None] = mapped_column(Numeric(14, 4))
+    total_share: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    share_unit: Mapped[str | None] = mapped_column(String(16))
+    fund_count: Mapped[int | None] = mapped_column(Integer)
+
+    __table_args__ = (
+        Index(
+            "uq_fund_holder_struct",
+            "ts_code", "end_date", "ann_date", "source",
+            unique=True,
+            postgresql_nulls_not_distinct=True,
+        ),
+        Index("ix_fund_holder_struct_end_date", "end_date"),
+    )
+
+
+class FundFeeSchedule(FetchedMixin, Base):
+    """Tiered & operating fee schedule (`rate` in %, `fixed_fee` in CNY per transaction)."""
+    __tablename__ = "fund_fee_schedule"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    ts_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    fee_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    cond_min: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    cond_max: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    cond_unit: Mapped[str | None] = mapped_column(String(32))
+    cond_raw: Mapped[str | None] = mapped_column(String(128))
+    rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    fixed_fee: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    raw_rate: Mapped[str | None] = mapped_column(String(128))
+
+    __table_args__ = (
+        Index(
+            "uq_fund_fee_schedule",
+            "ts_code", "fee_type", "cond_raw", "source",
+            unique=True,
+            postgresql_nulls_not_distinct=True,
+        ),
+        Index("ix_fund_fee_schedule_ts_type", "ts_code", "fee_type"),
+    )
+
+
+class FundHistory(Base):
+    """Slowly Changing Dimension (SCD2) history of tracked `fund` master fields."""
+    __tablename__ = "fund_history"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    ts_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    name: Mapped[str | None] = mapped_column(String(128))
+    management: Mapped[str | None] = mapped_column(String(128))
+    custodian: Mapped[str | None] = mapped_column(String(128))
+    fund_type: Mapped[str | None] = mapped_column(String(32))
+    invest_type: Mapped[str | None] = mapped_column(String(32))
+    sub_type: Mapped[str | None] = mapped_column("type", String(32))
+    market: Mapped[str | None] = mapped_column(String(4))
+    status: Mapped[str | None] = mapped_column(String(2))
+    found_date: Mapped[date | None] = mapped_column(Date)
+    delist_date: Mapped[date | None] = mapped_column(Date)
+    m_fee: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
+    c_fee: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
+    benchmark: Mapped[str | None] = mapped_column(Text)
+    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_current: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False,
+    )
+    change_fields: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(String(16), default="tushare", nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False,
+    )
+
+    __table_args__ = (
+        Index("uq_fund_history_ver", "ts_code", "valid_from", unique=True),
+        Index(
+            "uq_fund_history_current",
+            "ts_code",
+            unique=True,
+            postgresql_where=text("is_current = true"),
+        ),
+        Index("ix_fund_history_ts_valid", "ts_code", "valid_from", "valid_to"),
+    )
+
+
+class FundCodeLineage(Base):
+    """Deterministic mapping for orphan codes (`!1`, `.OF`↔`.SZ/.SH` migrations) & code reuse."""
+    __tablename__ = "fund_code_lineage"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    old_code: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    new_code: Mapped[str | None] = mapped_column(String(16), index=True)
+    relation_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    effective_date: Mapped[date | None] = mapped_column(Date)
+    rule: Mapped[str] = mapped_column(String(64), nullable=False)
+    detail: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False,
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_fund_code_lineage",
+            "old_code", "new_code", "relation_type",
+            unique=True,
+            postgresql_nulls_not_distinct=True,
+        ),
+    )
+
+
+class FundMetaSupplement(FetchedMixin, Base):
+    """Secondary-source metadata supplements (e.g. AkShare Xueqiu/EM for status-NULL funds)."""
+    __tablename__ = "fund_meta_supplement"
+    ts_code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    name: Mapped[str | None] = mapped_column(String(128))
+    fund_type: Mapped[str | None] = mapped_column(String(64))
+    management: Mapped[str | None] = mapped_column(String(128))
+    found_date: Mapped[date | None] = mapped_column(Date)
+    status_inferred: Mapped[str | None] = mapped_column(String(16))
+    scale_text: Mapped[str | None] = mapped_column(String(64))
+    raw_kv: Mapped[dict | None] = mapped_column(JSONB)

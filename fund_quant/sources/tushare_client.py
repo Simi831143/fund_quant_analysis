@@ -51,7 +51,7 @@ API_PAGE_LIMITS: dict[str, int] = {
     "fund_nav": 8000,         # < 10500 cap; verified 0 overlap across 26532 rows & 1-call per old fund
     "fund_div": 2000,
     "fund_share": 3000,
-    "fund_portfolio": 5000,
+    "fund_portfolio": 8000,   # probed cap=8000; verified 0 mismatches across 10,853 paged rows (2026-12-07)
     "fund_daily": 5000,
     "fund_adj": 2000,
     "index_basic": 2000,
@@ -126,7 +126,12 @@ def classify_tushare_error(exc: BaseException) -> Literal["auth", "permission"] 
 def _is_retryable_tushare_error(exc: BaseException) -> bool:
     if isinstance(exc, TushareFatalError):
         return False
-    return classify_tushare_error(exc) is None
+    if classify_tushare_error(exc) is not None:
+        return False
+    # Deterministic relay validation errors (e.g. offset > 100000) will never succeed on retry
+    if "参数校验失败" in str(exc):
+        return False
+    return True
 
 
 def get_page_limit(api: str) -> int:

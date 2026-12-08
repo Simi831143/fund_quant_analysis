@@ -16,3 +16,7 @@ class TushareAuthError(TushareFatalError):
 
 class TusharePermissionError(TushareFatalError):
     """Raised when the current Tushare token lacks permission for the requested endpoint."""
+
+
+class AkShareCircuitBreakerError(FatalTaskError):
+    """Raised when consecutive network / HTTP 403 / 429 failures trip the AkShare anti-ban breaker."""

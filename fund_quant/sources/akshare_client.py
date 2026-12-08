@@ -98,8 +98,12 @@ def _log(api: str, params: dict[str, Any], rows: int | None, ok: bool,
 def _is_retryable_ak_error(exc: BaseException) -> bool:
     if isinstance(exc, (IndexError, ValueError, KeyError, AttributeError)):
         return False
+    ename = type(exc).__name__
     # py_mini_racer JSParseException / JSEvalException when Eastmoney returns a 404 HTML page
-    if type(exc).__name__.startswith("JS"):
+    if ename.startswith("JS") or ename == "InvalidParameterError":
+        return False
+    # Deterministic Eastmoney "indicator absent for this fund" message
+    if "没有“" in str(exc):
         return False
     return True
 

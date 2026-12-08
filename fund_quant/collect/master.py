@@ -7,6 +7,7 @@ from datetime import date
 import pandas as pd
 from sqlalchemy import select
 
+from ..calc.m3_meta import sync_fund_history_scd2
 from ..config import settings
 from ..db import get_engine
 from ..models import Fund, FundCompany, FundManager, TradeCalendar
@@ -61,10 +62,13 @@ def fetch_fund_list() -> pd.DataFrame:
     return all_df.drop_duplicates("ts_code").drop(columns="_has_status")
 
 
-def collect_fund_list() -> int:
+def collect_fund_list(*, record_history: bool = True) -> int:
     df = fetch_fund_list()
     df = parse_dates(df, FUND_DATE_COLS)  # tushare 'type' col maps to DB column 'type' (ORM attr sub_type)
     n = upsert(Fund.__table__, df, ["ts_code"])
+    if record_history:
+        hist_stats = sync_fund_history_scd2(df, source="tushare")
+        log.info("fund_history scd2 sync: %s", hist_stats)
     log.info("fund rows=%d by market=%s by status=%s", n,
              df["market"].value_counts(dropna=False).to_dict(),
              df["status"].value_counts(dropna=False).to_dict())

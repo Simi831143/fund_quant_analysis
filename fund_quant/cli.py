@@ -9,8 +9,8 @@ import time
 from datetime import date
 from pathlib import Path
 
-from .calc import nav_adj, validate_m2
-from .collect import master, nav
+from .calc import m3_meta, nav_adj, validate_m2
+from .collect import master, nav, reports
 
 STEP_NAMES = [
     # M1
@@ -18,6 +18,10 @@ STEP_NAMES = [
     # M2
     "nav_backfill", "nav_daily", "dividends_by_date", "dividends_by_code",
     "dividends_sweep", "splits", "splits_reingest", "splits_by_code", "nav_adj", "validate_m2",
+    # M3 (Tushare first, then raw ingest, then AkShare, then deterministic metadata)
+    "m3_share_raw", "m3_portfolio_raw", "m3_ingest_share", "m3_ingest_portfolio", "m3_rank_holdings",
+    "m3_ak_market", "m3_ak_null_status", "m3_ak_fees", "m3_ak_bond", "m3_ak_industry", "m3_ak_asset",
+    "m3_ak_stock_supp", "m3_fee_conflicts", "m3_meta", "m3_mgr_crosscheck",
 ]
 
 
@@ -80,6 +84,75 @@ def _run_step(step: str, args: argparse.Namespace):
         return nav_adj.calculate_nav_adj_all(codes=codes, calc_version=args.calc_version)
     if step == "validate_m2":
         return validate_m2.validate_m2_all(codes=codes, calc_version=args.calc_version)
+    if step == "m3_share_raw":
+        return reports.collect_fund_share_remaining_raw(
+            codes=codes, retry_failed_only=args.retry_failed, force=args.force,
+        )
+    if step == "m3_portfolio_raw":
+        kw = {"codes": codes, "retry_failed_only": args.retry_failed, "force": args.force}
+        if args.start_date:
+            kw["start_date"] = args.start_date
+        return reports.collect_fund_portfolio_post2014_raw(**kw)
+    if step == "m3_ingest_share":
+        return reports.ingest_fund_share_scale_from_raw()
+    if step == "m3_ingest_portfolio":
+        return reports.ingest_fund_stock_holding_from_raw(force=args.force)
+    if step == "m3_rank_holdings":
+        return reports.compute_stock_holding_ranks()
+    if step == "m3_ak_market":
+        return {
+            "scale_change": reports.collect_ak_scale_change_market(force=args.force),
+            "hold_structure": reports.collect_ak_hold_structure_market(force=args.force),
+            "cninfo_asset": reports.collect_ak_cninfo_asset_alloc_market(force=args.force),
+            "cninfo_industry": reports.collect_ak_cninfo_industry_alloc_market(
+                retry_failed_only=args.retry_failed, force=args.force,
+            ),
+        }
+    if step == "m3_ak_null_status":
+        return {
+            "em_overview": reports.collect_ak_null_status_overview_em(
+                retry_failed_only=args.retry_failed, force=args.force,
+            ),
+            "xq_and_flag": reports.collect_ak_null_status_meta(
+                retry_failed_only=args.retry_failed, force=args.force,
+            ),
+        }
+    if step == "m3_fee_conflicts":
+        return {"fee_conflict_funds": reports.detect_fee_conflicts()}
+    if step == "m3_ak_fees":
+        if not codes:
+            raise ValueError("m3_ak_fees requires --codes")
+        return reports.collect_ak_fees(codes, retry_failed_only=args.retry_failed, force=args.force)
+    if step == "m3_ak_bond":
+        if not codes:
+            raise ValueError("m3_ak_bond requires --codes")
+        yrs = [y.strip() for y in args.years.split(",") if y.strip()] if args.years else [str(date.today().year)]
+        return reports.collect_ak_bond_holdings(codes, yrs, retry_failed_only=args.retry_failed, force=args.force)
+    if step == "m3_ak_industry":
+        if not codes:
+            raise ValueError("m3_ak_industry requires --codes")
+        yrs = [y.strip() for y in args.years.split(",") if y.strip()] if args.years else [str(date.today().year)]
+        return reports.collect_ak_industry_alloc(codes, yrs, retry_failed_only=args.retry_failed, force=args.force)
+    if step == "m3_ak_asset":
+        if not codes:
+            raise ValueError("m3_ak_asset requires --codes")
+        dts = [d.strip() for d in args.nav_date.split(",") if d.strip()] if args.nav_date else ["20260930"]
+        return reports.collect_ak_asset_alloc(codes, dts, retry_failed_only=args.retry_failed, force=args.force)
+    if step == "m3_ak_stock_supp":
+        if not codes:
+            raise ValueError("m3_ak_stock_supp requires --codes")
+        yrs = [y.strip() for y in args.years.split(",") if y.strip()] if args.years else [str(date.today().year)]
+        return reports.collect_ak_stock_holdings_supplement(codes, yrs, retry_failed_only=args.retry_failed, force=args.force)
+    if step == "m3_meta":
+        return {
+            "main_codes": m3_meta.compute_main_codes(),
+            "person_keys": m3_meta.compute_person_keys(),
+            "fund_history_scd2": m3_meta.sync_fund_history_scd2(),
+            "code_lineage": m3_meta.build_fund_code_lineage(),
+            "tushare_fees": reports.seed_tushare_operating_fees(),
+        }
+    if step == "m3_mgr_crosscheck":
+        return reports.crosscheck_missing_managers_with_em()
     raise ValueError(f"unknown step: {step}")
 
 
@@ -94,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--force", action="store_true", help="Ignore collect_task 'ok' checkpoints and rerun")
     ap.add_argument("--task-name", help="Override collect_task name (useful for isolated pilot runs)")
     ap.add_argument("--calc-version", default=nav_adj.DEFAULT_CALC_VERSION, help="calc_version for fund_nav_adj")
+    ap.add_argument("--years", help="Comma-separated YYYY years for AkShare M3 per-year collectors")
     args = ap.parse_args(argv)
 
     logging.basicConfig(
