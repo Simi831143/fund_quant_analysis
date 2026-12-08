@@ -41,6 +41,7 @@ API_SERVER_CAPS: dict[str, int] = {
     "index_daily": 6000,      # probed >= 6042 without hitting cap
     "index_global": 2000,     # probed >= 1739
     "shibor": 2000,           # probed exact cap = 2000
+    "shibor_lpr": 2000,       # conservative cap (~250 monthly rows since 2013)
 }
 
 API_PAGE_LIMITS: dict[str, int] = {
@@ -58,6 +59,7 @@ API_PAGE_LIMITS: dict[str, int] = {
     "index_daily": 5000,
     "index_global": 2000,
     "shibor": 2000,
+    "shibor_lpr": 2000,
 }
 
 DEFAULT_PAGE = 2000

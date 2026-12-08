@@ -8,6 +8,9 @@ Milestone 3: periodic reports & metadata history — fund_share_scale, fund_stoc
              fund_holder_structure, fund_fee_schedule, fund_history (SCD2),
              fund_code_lineage, fund_meta_supplement; plus derived fund.main_code
              and fund_manager.person_key.
+Milestone 4: reference data & exchange-traded fund market data — index_basic, index_daily,
+             risk_free_rate, etf_daily (fund_daily + fund_adj), and derived
+             etf_premium_discount (with calc_version, per HANDOFF §0.9).
 
 Conventions
 - Dates from sources are stored as DATE; raw source strings kept where lossy.
@@ -560,3 +563,121 @@ class FundMetaSupplement(FetchedMixin, Base):
     status_inferred: Mapped[str | None] = mapped_column(String(16))
     scale_text: Mapped[str | None] = mapped_column(String(64))
     raw_kv: Mapped[dict | None] = mapped_column(JSONB)
+
+
+# =====================================================================
+# Milestone 4: Reference indices, risk-free rates & exchange fund OHLCV
+# =====================================================================
+
+
+class IndexBasic(FetchedMixin, Base):
+    """Reference index master metadata (Tushare index_basic + global/cbond entries)."""
+    __tablename__ = "index_basic"
+    ts_code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str | None] = mapped_column(String(128), index=True)
+    fullname: Mapped[str | None] = mapped_column(String(256))
+    market: Mapped[str | None] = mapped_column(String(16), index=True)  # CSI/SSE/SZSE/CNI/SW/MSCI/CICC/OTH/GLOBAL/CBOND
+    publisher: Mapped[str | None] = mapped_column(String(128))
+    index_type: Mapped[str | None] = mapped_column(String(64))
+    category: Mapped[str | None] = mapped_column(String(64))
+    base_date: Mapped[date | None] = mapped_column(Date)
+    base_point: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    list_date: Mapped[date | None] = mapped_column(Date)
+    weight_rule: Mapped[str | None] = mapped_column(String(64))
+    description: Mapped[str | None] = mapped_column(Text)
+    exp_date: Mapped[date | None] = mapped_column(Date)
+
+
+class IndexDaily(FetchedMixin, Base):
+    """Daily index series (domestic, global & ChinaBond; raw source values only)."""
+    __tablename__ = "index_daily"
+    ts_code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    open: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    high: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    low: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    close: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    pre_close: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    change: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    pct_chg: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))   # %
+    swing: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))     # % (from index_global)
+    vol: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
+    vol_unit: Mapped[str | None] = mapped_column(String(16))          # 手 / 股 / None
+    amount_unit: Mapped[str | None] = mapped_column(String(16))       # 千元 / 美元 / None
+    api: Mapped[str | None] = mapped_column(String(32))               # exact upstream endpoint
+
+    __table_args__ = (
+        Index("ix_index_daily_trade_date", "trade_date"),
+    )
+
+
+class RiskFreeRate(Base):
+    """Long-format interest-rate & sovereign yield curves (`rate` in annualized %; `10y_2y` spread may be < 0)."""
+    __tablename__ = "risk_free_rate"
+    rate_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    rate_type: Mapped[str] = mapped_column(String(24), primary_key=True)  # shibor / lpr / cn_gov_yield / us_gov_yield
+    tenor: Mapped[str] = mapped_column(String(16), primary_key=True)      # on/1w/2w/1m/3m/6m/9m/1y/2y/5y/10y/30y/10y_2y
+    source: Mapped[str] = mapped_column(String(16), primary_key=True, default="tushare")
+    rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))          # annualized %
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_risk_free_type_tenor_date", "rate_type", "tenor", "rate_date"),
+    )
+
+
+class EtfDaily(FetchedMixin, Base):
+    """Exchange-traded fund daily quotes (`fund_daily`) merged with `fund_adj` (`adj_factor`).
+
+    Covers all `market='E'` funds (ETF / LOF / closed-end / REITs, incl. delisted).
+    Suspended / zero-trade days where `fund_adj` exists without a quote bar are kept with `has_quote=False`.
+    Units (Tushare `fund_daily`): `vol` in 手 (100 shares), `amount` in 千元.
+    """
+    __tablename__ = "etf_daily"
+    ts_code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    pre_close: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    open: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    high: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    low: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    close: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    change: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    pct_chg: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))   # %
+    vol: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))       # 手 (100 shares)
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))    # 千元
+    adj_factor: Mapped[Decimal | None] = mapped_column(Numeric(24, 10))
+    has_quote: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
+
+    __table_args__ = (
+        Index("ix_etf_daily_trade_date", "trade_date"),
+    )
+
+
+class EtfPremiumDiscount(Base):
+    """Derived exchange-fund premium/discount rate & adjusted close (separate from raw `etf_daily`, §0.9).
+
+    Formula: `premium_rate = close / unit_nav - 1` (decimal ratio, e.g. 0.005 = +0.5% premium).
+    `adj_close = close * adj_factor` when `adj_factor` is available.
+    Extreme rows (`|premium_rate| > 0.30`) are retained verbatim and flagged via `is_outlier=True`.
+    """
+    __tablename__ = "etf_premium_discount"
+    ts_code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    calc_version: Mapped[str] = mapped_column(String(32), primary_key=True)
+    close: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
+    unit_nav: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
+    premium_rate: Mapped[Decimal] = mapped_column(Numeric(20, 8), nullable=False)
+    adj_close: Mapped[Decimal | None] = mapped_column(Numeric(24, 6))
+    is_outlier: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
+    calculated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False,
+    )
+
+    __table_args__ = (
+        Index("ix_etf_prem_trade_date", "trade_date"),
+    )

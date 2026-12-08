@@ -9,8 +9,8 @@ import time
 from datetime import date
 from pathlib import Path
 
-from .calc import m3_meta, nav_adj, validate_m2
-from .collect import master, nav, reports
+from .calc import etf_premium, m3_meta, nav_adj, validate_m2
+from .collect import market, master, nav, reports
 
 STEP_NAMES = [
     # M1
@@ -22,6 +22,9 @@ STEP_NAMES = [
     "m3_share_raw", "m3_portfolio_raw", "m3_ingest_share", "m3_ingest_portfolio", "m3_rank_holdings",
     "m3_ak_market", "m3_ak_null_status", "m3_ak_fees", "m3_ak_bond", "m3_ak_industry", "m3_ak_asset",
     "m3_ak_stock_supp", "m3_fee_conflicts", "m3_meta", "m3_mgr_crosscheck",
+    # M4 (Tushare first, then raw ingest, then AkShare, then derived premium/discount & validation)
+    "m4_ts_supp", "m4_ingest_index", "m4_ingest_shibor", "m4_ingest_etf",
+    "m4_ak_rates", "m4_ak_indices", "m4_etf_daily_inc", "m4_premium", "m4_validate",
 ]
 
 
@@ -81,9 +84,9 @@ def _run_step(step: str, args: argparse.Namespace):
             raise ValueError("splits_by_code requires --codes")
         return nav.collect_fund_splits_by_code(codes, retry_failed_only=args.retry_failed, force=args.force)
     if step == "nav_adj":
-        return nav_adj.calculate_nav_adj_all(codes=codes, calc_version=args.calc_version)
+        return nav_adj.calculate_nav_adj_all(codes=codes, calc_version=args.calc_version or nav_adj.DEFAULT_CALC_VERSION)
     if step == "validate_m2":
-        return validate_m2.validate_m2_all(codes=codes, calc_version=args.calc_version)
+        return validate_m2.validate_m2_all(codes=codes, calc_version=args.calc_version or nav_adj.DEFAULT_CALC_VERSION)
     if step == "m3_share_raw":
         return reports.collect_fund_share_remaining_raw(
             codes=codes, retry_failed_only=args.retry_failed, force=args.force,
@@ -153,6 +156,59 @@ def _run_step(step: str, args: argparse.Namespace):
         }
     if step == "m3_mgr_crosscheck":
         return reports.crosscheck_missing_managers_with_em()
+    if step == "m4_ts_supp":
+        return {
+            "index_basic_cni": market.collect_index_basic_markets(
+                retry_failed_only=args.retry_failed, force=args.force,
+            ),
+            "index_daily_supp": market.collect_index_daily_codes(
+                codes=codes or market.EXTRA_TUSHARE_INDEX_DAILY,
+                start_date=args.start_date or "19900101",
+                end_date=args.end_date,
+                retry_failed_only=args.retry_failed, force=args.force,
+            ),
+            "index_global_supp": market.collect_index_global_codes(
+                start_date=args.start_date or "19900101",
+                end_date=args.end_date,
+                retry_failed_only=args.retry_failed, force=args.force,
+            ),
+            "shibor_lpr": market.collect_shibor_lpr(
+                start_date=args.start_date or "20130101",
+                end_date=args.end_date,
+                force=args.force,
+            ),
+        }
+    if step == "m4_ingest_index":
+        return {
+            "index_basic": market.ingest_index_basic_from_raw(),
+            "index_daily": market.ingest_index_daily_from_raw(),
+        }
+    if step == "m4_ingest_shibor":
+        return market.ingest_shibor_from_raw()
+    if step == "m4_ingest_etf":
+        return market.ingest_etf_daily_from_raw()
+    if step == "m4_ak_rates":
+        return market.collect_ak_gov_yield_curve(
+            start_date=args.start_date or "19901219", force=args.force,
+        )
+    if step == "m4_ak_indices":
+        return {
+            "cbond_new_comp": market.collect_ak_cbond_new_composite(force=args.force),
+            "ndx_sina": market.collect_ak_ndx_sina(force=args.force),
+        }
+    if step == "m4_etf_daily_inc":
+        dates = [d.strip() for d in args.nav_date.split(",") if d.strip()] if args.nav_date else [date.today().strftime("%Y%m%d")]
+        return market.collect_etf_daily_by_date(
+            dates, retry_failed_only=args.retry_failed, force=args.force,
+        )
+    if step == "m4_premium":
+        return etf_premium.calculate_etf_premium_discount(
+            codes=codes, calc_version=args.calc_version or etf_premium.DEFAULT_CALC_VERSION,
+        )
+    if step == "m4_validate":
+        return etf_premium.validate_m4_quality(
+            calc_version=args.calc_version or etf_premium.DEFAULT_CALC_VERSION,
+        )
     raise ValueError(f"unknown step: {step}")
 
 
@@ -166,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--retry-failed", action="store_true", help="Retry only failed keys in collect_task")
     ap.add_argument("--force", action="store_true", help="Ignore collect_task 'ok' checkpoints and rerun")
     ap.add_argument("--task-name", help="Override collect_task name (useful for isolated pilot runs)")
-    ap.add_argument("--calc-version", default=nav_adj.DEFAULT_CALC_VERSION, help="calc_version for fund_nav_adj")
+    ap.add_argument("--calc-version", default=None, help="Override calc_version (nav_adj default v2, m4_premium default v1)")
     ap.add_argument("--years", help="Comma-separated YYYY years for AkShare M3 per-year collectors")
     args = ap.parse_args(argv)
 
