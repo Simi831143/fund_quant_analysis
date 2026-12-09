@@ -7,3 +7,6 @@ __pycache__/
 .pytest_cache/
 data/
 logs/
+web/node_modules/
+web/dist/
+*.tsbuildinfo
