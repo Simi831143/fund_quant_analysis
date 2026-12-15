@@ -10,3 +10,6 @@ logs/
 web/node_modules/
 web/dist/
 *.tsbuildinfo
+nssm.exe
+tmp/*
+!tmp/README.md
