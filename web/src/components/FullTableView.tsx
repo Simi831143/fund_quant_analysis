@@ -11,7 +11,7 @@ import {
   Search,
   SlidersHorizontal,
 } from 'lucide-react';
-import { buildScreenerQuery } from '../lib/api';
+import { apiUrl, buildScreenerQuery } from '../lib/api';
 import {
   fmtPct,
   fmtRank,
@@ -88,7 +88,7 @@ export function FullTableView({
   }, [filters.markets.join(',')]);
 
   const winShort = WIN_SHORT_CN[filters.window] ?? filters.window;
-  const csvHref = `/api/export/screener.csv?${buildScreenerQuery(filters)}`;
+  const csvHref = apiUrl(`/api/export/screener.csv?${buildScreenerQuery(filters)}`);
 
   const toggleSort = (key: string) => {
     if (filters.sort_by === key) {
