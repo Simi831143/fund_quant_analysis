@@ -4,7 +4,6 @@ import tailwindcss from '@tailwindcss/vite';
 import path from 'node:path';
 
 export default defineConfig({
-  base: './',
   plugins: [react(), tailwindcss()],
   build: {
     outDir: path.resolve(__dirname, '../fund_quant/web/static'),

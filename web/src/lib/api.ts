@@ -20,30 +20,16 @@ import type {
 const MEM_CACHE = new Map<string, { exp: number; data: unknown }>();
 const MAX_ENTRIES = 160;
 
-/** Resolve `/api/...` cleanly under both root (`/`) and reverse-proxy subpaths (`/finbase/`). */
-export function apiUrl(path: string): string {
-  const norm = path.startsWith('/') ? path : `/${path}`;
-  if (typeof window === 'undefined') return norm;
-  const dir = window.location.pathname.replace(/\/[^/]*$/, '');
-  return `${dir}${norm}`;
-}
-
 async function getJson<T>(url: string, opts?: { ttlMs?: number; signal?: AbortSignal; bypass?: boolean }): Promise<T> {
   const ttl = opts?.ttlMs ?? 120_000;
   const now = Date.now();
-  const resolved = apiUrl(url);
   if (!opts?.bypass && ttl > 0) {
-    const hit = MEM_CACHE.get(resolved);
+    const hit = MEM_CACHE.get(url);
     if (hit && hit.exp > now) {
       return hit.data as T;
     }
   }
-  const resp = await fetch(resolved, {
-    method: 'GET',
-    credentials: 'same-origin',
-    signal: opts?.signal,
-    headers: { Accept: 'application/json' },
-  });
+  const resp = await fetch(url, { method: 'GET', signal: opts?.signal, headers: { Accept: 'application/json' } });
   if (!resp.ok) {
     let msg = `HTTP ${resp.status}`;
     try {
@@ -56,7 +42,7 @@ async function getJson<T>(url: string, opts?: { ttlMs?: number; signal?: AbortSi
   }
   const data = (await resp.json()) as T;
   if (ttl > 0) {
-    MEM_CACHE.set(resolved, { exp: now + ttl, data });
+    MEM_CACHE.set(url, { exp: now + ttl, data });
     if (MEM_CACHE.size > MAX_ENTRIES) {
       const firstKey = MEM_CACHE.keys().next().value;
       if (firstKey !== undefined) MEM_CACHE.delete(firstKey);

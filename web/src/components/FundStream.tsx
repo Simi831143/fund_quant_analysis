@@ -15,7 +15,7 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import { apiUrl, buildScreenerQuery } from '../lib/api';
+import { buildScreenerQuery } from '../lib/api';
 import {
   fmtPct,
   fmtYiCompact,
@@ -125,7 +125,7 @@ export function FundStream({
   }, [meta.sort_fields, filters.sort_by]);
 
   const winShort = WIN_SHORT_CN[filters.window] ?? filters.window;
-  const csvHref = apiUrl(`/api/export/screener.csv?${buildScreenerQuery(filters)}`);
+  const csvHref = `/api/export/screener.csv?${buildScreenerQuery(filters)}`;
   const hasAnyResettable =
     watchlistActive ||
     activeFilterCount > 0 ||

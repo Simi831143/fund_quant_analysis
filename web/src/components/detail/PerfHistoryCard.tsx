@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download } from 'lucide-react';
-import { api, apiUrl } from '../../lib/api';
+import { api } from '../../lib/api';
 import { fmtInt, fmtPct, isValidNum, toneColorVar, valueTone } from '../../lib/format';
 import type { FundOverviewResponse, MetaResponse, NavHistoryResponse } from '../../types';
 import { PeerTrack } from '../Tooltip';
@@ -254,7 +254,7 @@ export function PerfHistoryCard({
             </div>
 
             <a
-              href={apiUrl(`/api/fund/${encodeURIComponent(tsCode)}/nav_history.csv${navYear ? `?year=${navYear}` : ''}`)}
+              href={`/api/fund/${encodeURIComponent(tsCode)}/nav_history.csv${navYear ? `?year=${navYear}` : ''}`}
               download
               className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
               title="下载当前筛选范围的完整历史净值 CSV"
