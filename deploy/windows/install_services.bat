@@ -60,18 +60,19 @@ set "ARGS=%~3"
 set "LOGF=%~4"
 
 sc query "%SVC%" >nul 2>&1
-if %errorlevel% equ 0 (
-    echo [%SVC%] Existing service found; stopping and reinstalling cleanly...
-    "%NSSM%" stop "%SVC%" >nul 2>&1
-    for /L %%i in (1,1,15) do (
-        sc query "%SVC%" | findstr /I "STOPPED" >nul 2>&1 && goto :after_stop
-        timeout /t 1 /nobreak >nul
-    )
-:after_stop
-    "%NSSM%" remove "%SVC%" confirm >nul 2>&1
+if %errorlevel% neq 0 goto :do_install
+
+echo [%SVC%] Existing service found; stopping and reinstalling cleanly...
+"%NSSM%" stop "%SVC%" >nul 2>&1
+for /L %%i in (1,1,15) do (
+    sc query "%SVC%" | findstr /I "STOPPED" >nul 2>&1 && goto :after_stop
     timeout /t 1 /nobreak >nul
 )
+:after_stop
+"%NSSM%" remove "%SVC%" confirm >nul 2>&1
+timeout /t 1 /nobreak >nul
 
+:do_install
 echo [%SVC%] Installing service...
 "%NSSM%" install "%SVC%" "%PY%" %ARGS%
 if errorlevel 1 exit /b 1
