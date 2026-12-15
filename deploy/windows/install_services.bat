@@ -62,20 +62,22 @@ set "LOGF=%~4"
 sc query "%SVC%" >nul 2>&1
 if %errorlevel% neq 0 goto :do_install
 
-echo [%SVC%] Existing service found; stopping and reinstalling cleanly...
+echo [%SVC%] Existing service found; stopping and updating in place...
 "%NSSM%" stop "%SVC%" >nul 2>&1
 for /L %%i in (1,1,15) do (
     sc query "%SVC%" | findstr /I "STOPPED" >nul 2>&1 && goto :after_stop
     timeout /t 1 /nobreak >nul
 )
 :after_stop
-"%NSSM%" remove "%SVC%" confirm >nul 2>&1
-timeout /t 1 /nobreak >nul
+sc config "%SVC%" binPath= "\"%NSSM%\"" >nul 2>&1
+goto :configure_svc
 
 :do_install
-echo [%SVC%] Installing service...
+echo [%SVC%] Installing new service...
 "%NSSM%" install "%SVC%" "%PY%" %ARGS%
 if errorlevel 1 exit /b 1
+
+:configure_svc
 
 "%NSSM%" set "%SVC%" Application "%PY%" >nul
 "%NSSM%" set "%SVC%" AppParameters %ARGS% >nul
