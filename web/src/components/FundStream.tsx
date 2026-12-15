@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  GitCompareArrows,
   Maximize2,
   Plus,
   RotateCcw,
@@ -48,6 +49,7 @@ interface FundStreamProps {
   onSelectFund: (code: string) => void;
   onToggleCompare: (code: string, name?: string) => void;
   onToggleWatchlistMode: () => void;
+  onCompareWatchlist: () => void;
   onPatchFilters: (patch: Partial<ScreenerFilters>, resetLens?: boolean) => void;
   onSelectLens: (lensName: string) => void;
   onOpenFilterDrawer: () => void;
@@ -56,6 +58,7 @@ interface FundStreamProps {
 }
 
 const COMPACT_LENS_LABEL: Record<string, string> = {
+  '非货主力': '非货主力',
   '全部': '全部',
   '百亿大盘': '百亿大盘',
   '场内 ETF/LOF': '场内 ETF',
@@ -104,6 +107,7 @@ export function FundStream({
   onSelectFund,
   onToggleCompare,
   onToggleWatchlistMode,
+  onCompareWatchlist,
   onPatchFilters,
   onSelectLens,
   onOpenFilterDrawer,
@@ -126,7 +130,7 @@ export function FundStream({
     watchlistActive ||
     activeFilterCount > 0 ||
     filters.search.trim().length > 0 ||
-    activeLens !== '全部' ||
+    (activeLens !== '非货主力' && activeLens !== '全部') ||
     filters.main_share_only ||
     filters.include_delisted ||
     !filters.exclude_unreliable;
@@ -165,13 +169,32 @@ export function FundStream({
     };
   };
 
+  const activeChips = useMemo(() => {
+    const out: { key: string; label: string; clear: () => void }[] = [];
+    if (filters.min_scale_yi) out.push({ key: 'min_sc', label: `规模≥${filters.min_scale_yi}亿`, clear: () => onPatchFilters({ min_scale_yi: '', page: 1 }, true) });
+    if (filters.max_scale_yi) out.push({ key: 'max_sc', label: `规模≤${filters.max_scale_yi}亿`, clear: () => onPatchFilters({ max_scale_yi: '', page: 1 }, true) });
+    if (filters.min_age_years) out.push({ key: 'min_age', label: `成立≥${filters.min_age_years}年`, clear: () => onPatchFilters({ min_age_years: '', page: 1 }, true) });
+    if (filters.max_age_years) out.push({ key: 'max_age', label: `成立≤${filters.max_age_years}年`, clear: () => onPatchFilters({ max_age_years: '', page: 1 }, true) });
+    if (filters.min_return_pct) out.push({ key: 'min_r', label: `收益≥${filters.min_return_pct}%`, clear: () => onPatchFilters({ min_return_pct: '', page: 1 }, true) });
+    if (filters.max_return_pct) out.push({ key: 'max_r', label: `收益≤${filters.max_return_pct}%`, clear: () => onPatchFilters({ max_return_pct: '', page: 1 }, true) });
+    if (filters.min_ann_return_pct) out.push({ key: 'min_ann', label: `年化≥${filters.min_ann_return_pct}%`, clear: () => onPatchFilters({ min_ann_return_pct: '', page: 1 }, true) });
+    if (filters.max_drawdown_pct) out.push({ key: 'max_dd', label: `回撤≤${filters.max_drawdown_pct}%`, clear: () => onPatchFilters({ max_drawdown_pct: '', page: 1 }, true) });
+    if (filters.min_sharpe) out.push({ key: 'min_sh', label: `夏普≥${filters.min_sharpe}`, clear: () => onPatchFilters({ min_sharpe: '', page: 1 }, true) });
+    if (filters.max_fee_pct) out.push({ key: 'max_fee', label: `费率≤${filters.max_fee_pct}%`, clear: () => onPatchFilters({ max_fee_pct: '', page: 1 }, true) });
+    if (filters.min_mgr_tenure) out.push({ key: 'min_mgr', label: `任期≥${filters.min_mgr_tenure}年`, clear: () => onPatchFilters({ min_mgr_tenure: '', page: 1 }, true) });
+    if (filters.max_peer_pct) out.push({ key: 'max_peer', label: `排名前${filters.max_peer_pct}%`, clear: () => onPatchFilters({ max_peer_pct: '', page: 1 }, true) });
+    if (filters.include_delisted) out.push({ key: 'delist', label: '含已清盘', clear: () => onPatchFilters({ include_delisted: false, page: 1 }) });
+    if (filters.only_complete) out.push({ key: 'comp', label: '仅完整窗口', clear: () => onPatchFilters({ only_complete: false, page: 1 }) });
+    return out;
+  }, [filters, onPatchFilters]);
+
   return (
     <section
       aria-label="基金筛选列表"
       className="flex h-full min-h-0 flex-col bg-[var(--bg-surface)]"
     >
       {/* Top Filter Controls — serene, compact, whisper-clean */}
-      <div className="shrink-0 space-y-2 border-b border-[var(--border)] px-3.5 pt-3 pb-2.5">
+      <div className="shrink-0 space-y-2.5 border-b border-[var(--border)] px-3.5 pt-3 pb-2.5">
         {/* Line 1: Search + Filter Drawer + Wide Table */}
         <div className="flex items-center gap-1.5">
           <div className="flex flex-1 items-center gap-2 rounded-[10px] border border-[var(--border)] bg-[var(--bg-subtle)]/75 px-2.5 py-1.5 transition-colors focus-within:border-[var(--accent)] focus-within:bg-[var(--bg-surface)]">
@@ -260,12 +283,41 @@ export function FundStream({
           })}
         </div>
 
+        {/* Active Filter Chips (only visible when numeric/scope Drawer filters are active!) */}
+        {!watchlistActive && activeChips.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1">
+            {activeChips.map((ch) => (
+              <button
+                key={ch.key}
+                type="button"
+                onClick={ch.clear}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)]/75 px-1.5 py-[1px] text-[10px] font-semibold text-[var(--accent-ink)] hover:bg-[var(--pos-soft)] hover:border-[var(--pos-border)] hover:text-[var(--pos)]"
+                title="点击移除该筛选条件"
+              >
+                <span>{ch.label}</span>
+                <X className="h-2.5 w-2.5" />
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Line 3: Compact metadata + Window + Sort + Dir + Main-share */}
         <div className="flex items-center justify-between gap-2 pt-0.5">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
             <span className="text-[11.5px] font-semibold tabular-nums text-[var(--ink-primary)] whitespace-nowrap">
               {total.toLocaleString('en-US')} 只
             </span>
+            {watchlistActive && watchlistCodes.length >= 2 && (
+              <button
+                type="button"
+                onClick={onCompareWatchlist}
+                className="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-[var(--accent-hover)] whitespace-nowrap"
+                title={`一键将自选池前 ${Math.min(maxCompare, watchlistCodes.length)} 只装入同屏对比`}
+              >
+                <GitCompareArrows className="h-2.5 w-2.5" />
+                <span>对比自选</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onPatchFilters({ main_share_only: !filters.main_share_only, page: 1 })}
@@ -487,6 +539,26 @@ export function FundStream({
                           <span className="tabular-nums shrink-0">{fmtYiCompact(row.latest_net_asset)}</span>
                         </>
                       )}
+                      {row.market === 'E' && !isMoney && isValidNum(row.etf_premium_rate) && Math.abs(row.etf_premium_rate) < 2 && (
+                        <>
+                          <span className="text-[var(--ink-faint)]">·</span>
+                          <span
+                            className="tabular-nums shrink-0 font-semibold"
+                            style={{
+                              color:
+                                row.etf_premium_rate > 0.001
+                                  ? 'var(--pos)'
+                                  : row.etf_premium_rate < -0.001
+                                    ? 'var(--neg)'
+                                    : 'var(--ink-muted)',
+                            }}
+                            title={`最新场内折溢价率（${row.etf_trade_date ?? ''}）`}
+                          >
+                            {row.etf_premium_rate >= 0 ? '溢' : '折'}
+                            {Math.abs(row.etf_premium_rate * 100).toFixed(2)}%
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -570,10 +642,6 @@ export function FundStream({
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
         </div>
-
-        <span className="hidden 2xl:inline text-[10px] text-[var(--ink-faint)]">
-          ↑↓ 切换 · C 对比
-        </span>
 
         <div className="flex items-center gap-1.5">
           <select

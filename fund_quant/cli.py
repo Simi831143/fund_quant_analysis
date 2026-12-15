@@ -10,7 +10,8 @@ from datetime import date
 from pathlib import Path
 
 from .calc import etf_premium, m3_meta, metrics, nav_adj, validate_m2
-from .collect import market, master, nav, reports
+from .collect import fallback, market, master, money_yield, nav, reports
+from . import scheduler
 
 STEP_NAMES = [
     # M1
@@ -22,11 +23,15 @@ STEP_NAMES = [
     "m3_share_raw", "m3_portfolio_raw", "m3_ingest_share", "m3_ingest_portfolio", "m3_rank_holdings",
     "m3_ak_market", "m3_ak_null_status", "m3_ak_fees", "m3_ak_bond", "m3_ak_industry", "m3_ak_asset",
     "m3_ak_stock_supp", "m3_fee_conflicts", "m3_meta", "m3_mgr_crosscheck",
+    "m3_ak_holder_individual",
     # M4 (Tushare first, then raw ingest, then AkShare, then derived premium/discount & validation)
     "m4_ts_supp", "m4_ingest_index", "m4_ingest_shibor", "m4_ingest_etf",
     "m4_ak_rates", "m4_ak_indices", "m4_etf_daily_inc", "m4_premium", "m4_validate",
     # M5 (deterministic versioned metrics & yearly returns)
     "m5_metrics", "m5_peers",
+    # M7 (scheduled incremental jobs, AkShare daily NAV fallback & money-market 7d yield)
+    "nav_fallback_ak", "m7_money_yield_backfill", "m7_money_yield_daily", "m7_etf_adj_backfill",
+    "sched_daily", "sched_morning", "sched_weekly", "sched_quarterly",
 ]
 
 
@@ -122,6 +127,12 @@ def _run_step(step: str, args: argparse.Namespace):
                 retry_failed_only=args.retry_failed, force=args.force,
             ),
         }
+    if step == "m3_ak_holder_individual":
+        if not codes:
+            raise ValueError("m3_ak_holder_individual requires --codes")
+        return reports.collect_ak_hold_structure_individual(
+            codes, force=args.force, retry_failed_only=args.retry_failed,
+        )
     if step == "m3_fee_conflicts":
         return {"fee_conflict_funds": reports.detect_fee_conflicts()}
     if step == "m3_ak_fees":
@@ -238,6 +249,27 @@ def _run_step(step: str, args: argparse.Namespace):
             if ed is None:
                 raise RuntimeError(f"fund_metrics has no rows for calc_version={ver!r}")
         return metrics.update_peer_rankings(eng, end_date=ed, calc_version=ver)
+    if step == "nav_fallback_ak":
+        return fallback.collect_fund_nav_fallback_akshare()
+    if step == "m7_money_yield_backfill":
+        kw = {"retry_failed_only": args.retry_failed, "force": args.force}
+        if args.task_name:
+            kw["task_name"] = args.task_name
+        return money_yield.collect_money_yield_backfill(codes=codes, **kw)
+    if step == "m7_money_yield_daily":
+        return money_yield.collect_money_yield_daily()
+    if step == "m7_etf_adj_backfill":
+        return market.backfill_missing_etf_adj_factors(
+            min_date=args.start_date, force=args.force,
+        )
+    if step == "sched_daily":
+        return scheduler.run_daily_update()
+    if step == "sched_morning":
+        return scheduler.run_morning_catchup()
+    if step == "sched_weekly":
+        return scheduler.run_weekly_update()
+    if step == "sched_quarterly":
+        return scheduler.run_quarterly_update(force=args.force)
     raise ValueError(f"unknown step: {step}")
 
 

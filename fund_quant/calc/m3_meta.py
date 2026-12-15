@@ -21,9 +21,9 @@ from typing import Literal, Sequence
 import pandas as pd
 from sqlalchemy import select, text
 
-from ..collect.upsert import upsert
 from ..db import get_engine
-from ..models import DataQualityIssue, Fund, FundCodeLineage, FundHistory, FundManager, TradeCalendar
+from ..models import Fund, FundCodeLineage, FundHistory, FundManager, TradeCalendar
+from ..persistence import upsert
 
 log = logging.getLogger(__name__)
 

@@ -53,6 +53,7 @@ from fund_quant.dashboard.queries import (
     fetch_index_series,
     fetch_industry_allocation,
     fetch_log_summary,
+    fetch_money_yield_series,
     fetch_screener_page,
     fetch_snapshot_meta,
     fetch_stock_holding_periods,
@@ -69,6 +70,7 @@ from fund_quant.dashboard.transforms import (
     compute_rolling_1y_return,
     compute_top10_display_table,
     deduplicate_allocation_sources,
+    merge_money_7d_frames,
     normalize_nav_series,
     prepare_industry_area_frame,
     prepare_manager_timeline,
@@ -211,16 +213,23 @@ def main() -> int:
         f"510300_prem={len(prem)}, 006382_scale_q={len(sc_sub)}, feeder_top10_suppressed={tot_sub is None}",
     )
 
-    # 7. Detail page: Money fund (000198.OF) 7d yield curve & delisted fund (001228.OF)
+    # 7. Detail page: Money fund (000198.OF) 7d yield curve (merged AkShare official + Tushare) & delisted fund (001228.OF)
     n_mon = fetch_fund_nav_series("000198.OF", eng=eng)
-    y7_mon = compute_money_7d_frame(n_mon["nav_date"].tolist(), n_mon["adj_nav_src"].tolist())
+    y7_der = compute_money_7d_frame(n_mon["nav_date"].tolist(), n_mon["adj_nav_src"].tolist())
+    my_mon = fetch_money_yield_series("000198.OF", eng=eng)
+    y7_mon = merge_money_7d_frames(y7_der, my_mon)
     p_del = fetch_fund_profile("001228.OF", eng)
     tl_del, _ = prepare_manager_timeline(fetch_fund_managers("001228.OF", eng=eng), as_of_date=snap, fund_close_date=p_del["due_date"])
-    ok7 = len(y7_mon) > 3500 and len(fig_money_7d_curve(y7_mon, fund_label="000198.OF").data) == 1 and (not bool(tl_del["is_current"].any()))
+    ok7 = (
+        len(y7_mon) > 4000
+        and y7_mon["nav_date"].max() >= snap
+        and len(fig_money_7d_curve(y7_mon, fund_label="000198.OF").data) == 1
+        and (not bool(tl_del["is_current"].any()))
+    )
     record(
         "7. Detail money-fund 7d yield (000198.OF) & delisted close-date manager cap (001228.OF)",
         ok7,
-        f"000198_y7d_pts={len(y7_mon)}, 001228_current_mgrs={int(tl_del['is_current'].sum())}",
+        f"000198_y7d_pts={len(y7_mon)}(max={y7_mon['nav_date'].max() if not y7_mon.empty else None}), 001228_current_mgrs={int(tl_del['is_current'].sum())}",
     )
 
     # 8. Detail page: adj_unreliable isolated fund gracefully flags warning with NULL adj_nav
@@ -252,7 +261,7 @@ def main() -> int:
     icat = fetch_index_catalog(eng)
     record("10. Reference index catalog populated (32 M4 indices)", len(icat) == 32, f"indices={len(icat)}")
 
-    # 11. Data Status page fast load (< 5s), all 28 business tables + collect_task + DQ + fetch_log
+    # 11. Data Status page fast load (< 5s), all 29 business tables + collect_task + DQ + fetch_log
     t_ds = time.time()
     ts_df = fetch_table_status(exact_giant=False, eng=eng)
     cov = fetch_coverage_summary(snap, eng=eng)
@@ -268,14 +277,15 @@ def main() -> int:
             )).fetchall()
         }
     reg_tbls = {r[0] for r in TABLE_REGISTRY}
+    exp_tbl_cnt = len(TABLE_REGISTRY)
     ok11 = (
-        reg_tbls == actual_tbls and len(ts_df) == 28 and ds_elapsed < 10.0
+        reg_tbls == actual_tbls and len(ts_df) == exp_tbl_cnt and ds_elapsed < 10.0
         and len(ct_sum) >= 30 and len(dq_sum) >= 15 and len(fl_sum) >= 15 and len(fig_dq.data) == 1
     )
     record(
-        "11. Data Status fast load covers all 28 business tables + task/DQ/fetch_log",
+        f"11. Data Status fast load covers all {exp_tbl_cnt} business tables + task/DQ/fetch_log",
         ok11,
-        f"tables={len(ts_df)}/28, missing={sorted(actual_tbls-reg_tbls)}, elapsed={ds_elapsed:.2f}s, "
+        f"tables={len(ts_df)}/{exp_tbl_cnt}, missing={sorted(actual_tbls-reg_tbls)}, elapsed={ds_elapsed:.2f}s, "
         f"tasks={len(ct_sum)}(failed_keys={cov['collect_task']['failed_keys']}), dq_rules={len(dq_sum)}",
     )
 

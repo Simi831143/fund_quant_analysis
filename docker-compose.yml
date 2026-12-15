@@ -1,0 +1,73 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PG_DB:-fund_quant}
+      POSTGRES_USER: ${PG_USER:-fund_quant}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?PG_PASSWORD must be set in .env}
+      TZ: ${TZ:-Asia/Shanghai}
+      PGTZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-fund_quant} -d ${PG_DB:-fund_quant}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  collector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["collector"]
+    env_file:
+      - .env
+    environment:
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      RAW_DIR: /app/data/raw
+      LOG_DIR: /app/logs
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - ./data/raw:/app/data/raw
+      - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["dashboard"]
+    env_file:
+      - .env
+    environment:
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      RAW_DIR: /app/data/raw
+      LOG_DIR: /app/logs
+      DASHBOARD_PORT: "8501"
+      DASHBOARD_MODE: ${DASHBOARD_MODE:-finbase}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"
+    volumes:
+      - ./data/raw:/app/data/raw:ro
+      - ./logs:/app/logs:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8501/api/health || curl -fsS http://127.0.0.1:8501/_stcore/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  pg_data:

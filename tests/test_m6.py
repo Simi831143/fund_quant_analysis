@@ -379,11 +379,16 @@ def test_render_page_header_html_escapes_and_zero_unused_imports(monkeypatch):
     assert "S&amp;P 500 &lt;b&gt;raw&lt;/b&gt;" in captured[0]
     assert "A&amp;B" in captured[0]
 
-    # Zero unused imports across all dashboard modules & app.py (HANDOFF §8)
-    py_files = [ROOT / "app.py", *sorted((ROOT / "fund_quant" / "dashboard").rglob("*.py"))]
+    # Zero unused imports across all dashboard/web modules & app.py (HANDOFF §8)
+    py_files = [
+        ROOT / "app.py",
+        *sorted((ROOT / "fund_quant" / "dashboard").rglob("*.py")),
+        *sorted((ROOT / "fund_quant" / "web").rglob("*.py")),
+    ]
     for p in py_files:
         tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
         imports = {}
+        exported: set[str] = set()
         for n in ast.walk(tree):
             if isinstance(n, ast.Import):
                 for a in n.names:
@@ -391,38 +396,21 @@ def test_render_page_header_html_escapes_and_zero_unused_imports(monkeypatch):
             elif isinstance(n, ast.ImportFrom) and n.module != "__future__":
                 for a in n.names:
                     imports[a.asname or a.name] = n.lineno
-        used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+            elif isinstance(n, ast.Assign):
+                if any(isinstance(t, ast.Name) and t.id == "__all__" for t in n.targets):
+                    if isinstance(n.value, (ast.List, ast.Tuple)):
+                        for elt in n.value.elts:
+                            if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                                exported.add(elt.value)
+        used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | exported
         unused = [f"{k}@L{ln}" for k, ln in imports.items() if k not in used and not k.startswith("_")]
         assert not unused, f"{p}: unused imports {unused}"
-
-
-def test_return_correlation_matrix_exact_and_no_ffill():
-    # Build 30 shared dates with exact +1.0 and -1.0 daily-return pairs, plus a sparse series (<20 overlap)
-    ds = [date(2026, 1, 2) + timedelta(days=i) for i in range(30)]
-    rets_a = np.array([0.01 if i % 2 == 0 else -0.008 for i in range(29)], dtype=float)
-    nav_a = np.concatenate([[1.0], np.cumprod(1.0 + rets_a)])
-    nav_same = np.concatenate([[2.0], 2.0 * np.cumprod(1.0 + rets_a)])
-    nav_opp = np.concatenate([[1.0], np.cumprod(1.0 - rets_a)])
-    smap = {
-        "A": pd.DataFrame({"nav_date": ds, "nav": nav_a}),
-        "B": pd.DataFrame({"nav_date": ds, "nav": nav_same}),
-        "C": pd.DataFrame({"nav_date": ds, "nav": nav_opp}),
-        "SPARSE": pd.DataFrame({"nav_date": ds[:8], "nav": nav_a[:8]}),
-    }
-    res = compute_return_correlation_matrix(smap, ["A", "B", "C", "SPARSE"], min_overlap=20)
-    m = res["matrix"]
-    assert m[0][0] == pytest.approx(1.0)
-    assert m[0][1] == pytest.approx(1.0, abs=1e-4)
-    assert m[0][2] == pytest.approx(-1.0, abs=1e-4)
-    assert m[0][3] is None  # < 20 overlapping daily returns -> strictly None (no forward-fill!)
-    assert res["overlap_days"][0][1] == 29
-    assert res["overlap_days"][0][3] == 7
 
 
 def test_quick_lenses_and_compare_matrix_html_escaping_and_extremes():
     # Every quick lens must map strictly to deterministic filter keys (zero scoring)
     allowed_lens_keys = {"fund_types", "markets", "min_scale_yi", "max_fee_pct", "min_age_years"}
-    assert "全部" in QUICK_LENSES and len(QUICK_LENSES) >= 7
+    assert "全部" in QUICK_LENSES and "非货主力" in QUICK_LENSES and len(QUICK_LENSES) >= 8
     for lname, cfg in QUICK_LENSES.items():
         assert set(cfg.keys()).issubset(allowed_lens_keys), f"Unexpected lens keys in {lname}: {cfg}"
 
@@ -479,11 +467,12 @@ def test_web_api_readonly_helpers_and_ast_guardrails():
         methods = getattr(r, "methods", set()) or set()
         assert methods.issubset({"GET", "HEAD"}), f"Non-readonly route method {methods} on {r}"
 
-    # Zero collector/network imports & zero unused imports inside fund_quant/web/
-    banned = {"tushare", "akshare", "requests", "urllib3", "httpx", "aiohttp"}
-    for p in sorted((ROOT / "fund_quant" / "web").glob("*.py")):
+    # Zero collector/network/streamlit/sqlalchemy imports & zero unused imports inside fund_quant/web/
+    banned = {"tushare", "akshare", "requests", "urllib3", "httpx", "aiohttp", "streamlit", "sqlalchemy"}
+    for p in sorted((ROOT / "fund_quant" / "web").rglob("*.py")):
         tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
         imports = {}
+        exported: set[str] = set()
         for n in ast.walk(tree):
             if isinstance(n, ast.Import):
                 for a in n.names:
@@ -495,7 +484,13 @@ def test_web_api_readonly_helpers_and_ast_guardrails():
                 assert set(mod.split(".")).isdisjoint({"sources", "collect"}), f"Collector import {mod} in {p}"
                 for a in n.names:
                     imports[a.asname or a.name] = n.lineno
-        used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+            elif isinstance(n, ast.Assign):
+                if any(isinstance(t, ast.Name) and t.id == "__all__" for t in n.targets):
+                    if isinstance(n.value, (ast.List, ast.Tuple)):
+                        for elt in n.value.elts:
+                            if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                                exported.add(elt.value)
+        used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | exported
         unused = [f"{k}@L{ln}" for k, ln in imports.items() if k not in used and not k.startswith("_")]
         assert not unused, f"{p}: unused imports {unused}"
 
@@ -521,3 +516,119 @@ def test_return_correlation_matrix_exact_and_no_ffill():
     assert m[0][3] is None  # < 20 overlapping daily returns -> strictly None (no forward-fill!)
     assert res["overlap_days"][0][1] == 29
     assert res["overlap_days"][0][3] == 7
+
+
+def test_top10_period_diff_and_streak_counting():
+    from fund_quant.dashboard.transforms import compute_top10_period_diff
+
+    cur = [
+        {"symbol": "600519.SH", "stock_name": "贵州茅台", "ratio_pct": 8.50},
+        {"symbol": "300750.SZ", "stock_name": "宁德时代", "ratio_pct": 5.20},
+        {"symbol": "000858.SZ", "stock_name": "五粮液", "ratio_pct": 4.10},
+        {"symbol": "300308.SZ", "stock_name": "中际旭创", "ratio_pct": 3.80},
+    ]
+    prev = [
+        {"symbol": "600519", "stock_name": "贵州茅台", "ratio_pct": 7.00},
+        {"symbol": "300750.SZ", "stock_name": "宁德时代", "ratio_pct": 6.00},
+        {"symbol": "000858.SZ", "stock_name": "五粮液", "ratio_pct": 4.12},
+        {"symbol": "002594.SZ", "stock_name": "比亚迪", "ratio_pct": 3.20},
+    ]
+    hist_sets = [
+        {"600519", "300750", "000858", "300308"},
+        {"600519", "300750", "000858", "002594"},
+        {"600519", "000858"},
+    ]
+    enriched, exited, summary = compute_top10_period_diff(cur, prev, hist_sets)
+    by_sym = {r["symbol"]: r for r in enriched}
+    assert by_sym["600519.SH"]["diff_status"] == "up"
+    assert by_sym["600519.SH"]["delta_ratio_pct"] == pytest.approx(1.50)
+    assert by_sym["600519.SH"]["streak_q"] == 3
+    assert by_sym["300750.SZ"]["diff_status"] == "down"
+    assert by_sym["300750.SZ"]["delta_ratio_pct"] == pytest.approx(-0.80)
+    assert by_sym["300750.SZ"]["streak_q"] == 2
+    assert by_sym["000858.SZ"]["diff_status"] == "flat"
+    assert by_sym["300308.SZ"]["diff_status"] == "new"
+    assert by_sym["300308.SZ"]["streak_q"] == 1
+    assert len(exited) == 1 and exited[0]["symbol"] == "002594.SZ"
+    assert summary["new_count"] == 1 and summary["up_count"] == 1 and summary["down_count"] == 1 and summary["exited_count"] == 1
+
+
+def test_holdings_overlap_matrix_and_shared_stocks():
+    from fund_quant.dashboard.transforms import compute_holdings_overlap
+
+    hmap = {
+        "A": [
+            {"symbol": "600519.SH", "stock_name": "贵州茅台", "ratio_pct": 8.0},
+            {"symbol": "300750.SZ", "stock_name": "宁德时代", "ratio_pct": 5.0},
+        ],
+        "B": [
+            {"symbol": "600519", "stock_name": "贵州茅台", "ratio_pct": 6.5},
+            {"symbol": "000858.SZ", "stock_name": "五粮液", "ratio_pct": 4.0},
+        ],
+        "C": [
+            {"symbol": "000333.SZ", "stock_name": "美的集团", "ratio_pct": 7.0},
+        ],
+    }
+    res = compute_holdings_overlap(hmap, ["A", "B", "C"])
+    assert res["count_matrix"] == [[2, 1, 0], [1, 2, 0], [0, 0, 1]]
+    assert res["weight_matrix"][0][1] == pytest.approx(6.5)  # min(8.0, 6.5)
+    assert res["weight_matrix"][0][2] == pytest.approx(0.0)
+    assert len(res["shared_stocks"]) == 1
+    assert res["shared_stocks"][0]["stock_name"] == "贵州茅台"
+    assert res["shared_stocks"][0]["held_count"] == 2
+    assert res["shared_stocks"][0]["weights"] == {"A": 8.0, "B": 6.5, "C": None}
+
+
+def test_slice_nav_anchored_matches_m5_weekend_anchor():
+    from fund_quant.dashboard.transforms import m5_aligned_preset_start, slice_nav_anchored
+
+    df = pd.DataFrame({
+        "nav_date": [date(2023, 12, 7), date(2023, 12, 8), date(2023, 12, 11), date(2026, 12, 9)],
+        "adj_nav": [5.149, 5.091253, 5.181477, 6.86134],
+    })
+    cut = m5_aligned_preset_start(date(2026, 12, 9), "近3年")
+    assert cut == date(2023, 12, 9)  # Saturday
+    sliced = slice_nav_anchored(df, cut, date_col="nav_date", max_lag_days=15)
+    assert sliced["nav_date"].iloc[0] == date(2023, 12, 8)  # Friday anchor, matching M5!
+    ret = sliced["adj_nav"].iloc[-1] / sliced["adj_nav"].iloc[0] - 1.0
+    assert ret == pytest.approx(6.86134 / 5.091253 - 1.0, rel=1e-6)
+
+
+def test_fee_dedup_and_ac_holding_period_breakeven():
+    from fund_quant.dashboard.transforms import summarize_fee_and_ac_breakeven
+
+    a_fees = [
+        {"id": 1, "fee_type": "管理费", "cond_raw": "年费率", "rate": 0.40, "fixed_fee": None, "source": "akshare"},
+        {"id": 2, "fee_type": "管理费", "cond_raw": "年费率", "rate": 0.40, "fixed_fee": None, "source": "tushare"},
+        {"id": 3, "fee_type": "托管费", "cond_raw": "年费率", "rate": 0.15, "fixed_fee": None, "source": "akshare"},
+        {"id": 4, "fee_type": "销售服务费", "cond_raw": "年费率", "rate": 0.0, "fixed_fee": None, "source": "akshare"},
+        {"id": 5, "fee_type": "申购费_前端", "cond_raw": "小于100万元", "rate": 0.80, "fixed_fee": None, "source": "akshare"},
+        {"id": 6, "fee_type": "赎回费", "cond_raw": "小于7天", "rate": 1.50, "fixed_fee": None, "source": "akshare"},
+        {"id": 7, "fee_type": "赎回费", "cond_raw": "大于等于60天", "rate": 0.0, "fixed_fee": None, "source": "akshare"},
+    ]
+    c_fees = [
+        {"id": 10, "fee_type": "销售服务费", "cond_raw": "年费率", "rate": 0.40, "fixed_fee": None, "source": "akshare"},
+        {"id": 11, "fee_type": "赎回费", "cond_raw": "小于7天", "rate": 1.50, "fixed_fee": None, "source": "akshare"},
+    ]
+    sibs = [
+        {"ts_code": "003504.OF", "name": "景顺长城景颐丰利债券-A"},
+        {"ts_code": "003505.OF", "name": "景顺长城景颐丰利债券-C"},
+    ]
+    summary, deduped = summarize_fee_and_ac_breakeven(
+        "003504.OF",
+        a_fees,
+        0.40,
+        0.15,
+        siblings=sibs,
+        sibling_fees_by_code={"003504.OF": a_fees, "003505.OF": c_fees},
+        sibling_basic_by_code={"003504.OF": (0.40, 0.15), "003505.OF": (0.40, 0.15)},
+    )
+    assert len(deduped) == 6  # duplicate 管理费 merged into 1 row with akshare/tushare
+    assert deduped[0]["source"] == "akshare/tushare"
+    assert summary["operating_total_pct"] == pytest.approx(0.55)
+    assert summary["penalty_7d_pct"] == pytest.approx(1.50)
+    assert summary["free_redemption_cond"] == "大于等于60天"
+    ac = summary["ac_compare"]
+    assert ac is not None
+    assert ac["breakeven_days_10pct"] == 73
+    assert ac["breakeven_days_std"] == 730

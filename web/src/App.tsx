@@ -10,7 +10,11 @@ import { FilterDrawer } from './components/FilterDrawer';
 import { FullTableView } from './components/FullTableView';
 import { FundStream } from './components/FundStream';
 import { GlossaryDrawer } from './components/GlossaryDrawer';
+import { ManagerDrawer } from './components/ManagerDrawer';
+import { StockHoldersDrawer } from './components/StockHoldersDrawer';
 import { TopBar } from './components/TopBar';
+
+const DEFAULT_NON_MONEY_TYPES = ['股票型', '混合型', '债券型', 'REITs', '其他'];
 
 const DEFAULT_COMPARE = ['000001.OF', '110011.OF', '510300.SH'];
 const WATCHLIST_STORAGE_KEY = 'finbase_watchlist_v1';
@@ -31,7 +35,7 @@ function makeDefaultFilters(snapDate = ''): ScreenerFilters {
     snapshot_date: snapDate,
     window: '1y',
     search: '',
-    fund_types: [],
+    fund_types: [...DEFAULT_NON_MONEY_TYPES],
     markets: [],
     include_delisted: false,
     include_unknown_status: false,
@@ -98,7 +102,7 @@ export default function App() {
 
   const [filters, setFilters] = useState<ScreenerFilters>(() => makeDefaultFilters(''));
   const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [activeLens, setActiveLens] = useState('全部');
+  const [activeLens, setActiveLens] = useState('非货主力');
 
   const [rows, setRows] = useState<ScreenerRow[]>([]);
   const [total, setTotal] = useState(0);
@@ -112,6 +116,8 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [managerTarget, setManagerTarget] = useState<{ personKey: string | null; name: string } | null>(null);
+  const [stockTarget, setStockTarget] = useState<{ symbol: string; stockName: string | null } | null>(null);
 
   // Resizable split pane width (px)
   const [leftWidth, setLeftWidth] = useState<number>(() =>
@@ -274,7 +280,7 @@ export default function App() {
         setActiveLens('');
         setFilters((f) => ({ ...f, page: 1 }));
       } else {
-        setActiveLens('全部');
+        setActiveLens('非货主力');
       }
       return next;
     });
@@ -291,6 +297,27 @@ export default function App() {
     setFilters((prev) => ({ ...prev, ...patch }));
     if (resetLens) setActiveLens('');
   }, []);
+
+  const handleFilterByType = useCallback((fundType: string) => {
+    setWatchlistActive(false);
+    setActiveLens('');
+    setLayout('split');
+    setActiveView('workbench');
+    setFilters((prev) => ({
+      ...prev,
+      fund_types: [fundType],
+      markets: [],
+      page: 1,
+    }));
+  }, []);
+
+  const handleCompareWatchlist = useCallback(() => {
+    if (watchlistCodes.length < 2) return;
+    setCompareCodes(watchlistCodes.slice(0, maxCompare));
+    setActiveView('workbench');
+    setRightMode('compare');
+    if (layout === 'wide_table') setLayout('split');
+  }, [watchlistCodes, maxCompare, layout]);
 
   const handleSelectLens = useCallback(
     (lensName: string) => {
@@ -332,7 +359,7 @@ export default function App() {
 
   const handleReset = useCallback(() => {
     setWatchlistActive(false);
-    setActiveLens('全部');
+    setActiveLens('非货主力');
     setFilters(makeDefaultFilters(meta?.latest_snapshot || ''));
     setDebouncedSearch('');
   }, [meta?.latest_snapshot]);
@@ -344,7 +371,11 @@ export default function App() {
       'min_sharpe', 'max_fee_pct', 'min_mgr_tenure', 'max_peer_pct',
     ] as const;
     let cnt = numKeys.reduce((acc, k) => acc + (filters[k].trim() ? 1 : 0), 0);
-    if (filters.fund_types.length) cnt += 1;
+    const isDefaultNonMoney =
+      activeLens === '非货主力' &&
+      filters.fund_types.length === DEFAULT_NON_MONEY_TYPES.length &&
+      DEFAULT_NON_MONEY_TYPES.every((t) => filters.fund_types.includes(t));
+    if (filters.fund_types.length && !isDefaultNonMoney) cnt += 1;
     if (filters.markets.length) cnt += 1;
     if (filters.only_complete) cnt += 1;
     if (filters.include_delisted) cnt += 1;
@@ -540,6 +571,7 @@ export default function App() {
                     onSelectFund={handleSelectFund}
                     onToggleCompare={handleToggleCompare}
                     onToggleWatchlistMode={handleToggleWatchlistMode}
+                    onCompareWatchlist={handleCompareWatchlist}
                     onPatchFilters={handlePatchFilters}
                     onSelectLens={handleSelectLens}
                     onOpenFilterDrawer={() => setFilterOpen(true)}
@@ -577,6 +609,7 @@ export default function App() {
                   dark={dark}
                   onRemoveCode={(c) => setCompareCodes((cur) => cur.filter((x) => x !== c))}
                   onInspectFund={handleSelectFund}
+                  onOpenStock={(symbol, stockName) => setStockTarget({ symbol, stockName: stockName ?? null })}
                   onApplyPreset={(pc) => setCompareCodes(pc.slice(0, maxCompare))}
                   onBackDetail={() => setRightMode('detail')}
                   onToggleWide={() => setLayout((l) => (l === 'wide_stage' ? 'split' : 'wide_stage'))}
@@ -595,6 +628,9 @@ export default function App() {
                   onToggleCompare={handleToggleCompare}
                   onToggleWatchlist={handleToggleWatchlist}
                   onSwitchFund={handleSelectFund}
+                  onOpenManager={(personKey, name) => setManagerTarget({ personKey, name })}
+                  onOpenStock={(symbol, stockName) => setStockTarget({ symbol, stockName: stockName ?? null })}
+                  onFilterByType={handleFilterByType}
                   onToggleWide={() => setLayout((l) => (l === 'wide_stage' ? 'split' : 'wide_stage'))}
                   onFundLoaded={(c, nm) =>
                     setNameMap((prev) => (prev[c] === nm ? prev : { ...prev, [c]: nm }))
@@ -611,6 +647,7 @@ export default function App() {
         <CompareDock
           codes={compareCodes}
           nameMap={nameMap}
+          watchlistCodes={watchlistCodes}
           maxCompare={maxCompare}
           presets={meta.compare_presets}
           isCompareMode={rightMode === 'compare' && layout !== 'wide_table'}
@@ -623,6 +660,7 @@ export default function App() {
             setRightMode('compare');
             if (layout === 'wide_table') setLayout('split');
           }}
+          onCompareWatchlist={handleCompareWatchlist}
           onClear={() => setCompareCodes([])}
           onToggleMode={() => {
             if (layout === 'wide_table') {
@@ -643,6 +681,8 @@ export default function App() {
         watchlistCodes={watchlistCodes}
         maxCompare={maxCompare}
         onSelectFund={handleSelectFund}
+        onOpenManager={(personKey, name) => setManagerTarget({ personKey, name })}
+        onOpenStock={(symbol, stockName) => setStockTarget({ symbol, stockName: stockName ?? null })}
         onToggleCompare={handleToggleCompare}
         onToggleWatchlist={handleToggleWatchlist}
       />
@@ -651,6 +691,32 @@ export default function App() {
         open={glossaryOpen}
         onClose={() => setGlossaryOpen(false)}
         items={meta.glossary}
+      />
+
+      <ManagerDrawer
+        open={Boolean(managerTarget)}
+        personKey={managerTarget?.personKey ?? null}
+        name={managerTarget?.name ?? null}
+        snapshotDate={filters.snapshot_date || meta.latest_snapshot || ''}
+        currentFundCode={selectedCode}
+        onClose={() => setManagerTarget(null)}
+        onSelectFund={(code, nm) => {
+          if (nm) setNameMap((prev) => ({ ...prev, [code]: nm }));
+          handleSelectFund(code);
+        }}
+      />
+
+      <StockHoldersDrawer
+        open={Boolean(stockTarget)}
+        symbol={stockTarget?.symbol ?? null}
+        stockName={stockTarget?.stockName ?? null}
+        snapshotDate={filters.snapshot_date || meta.latest_snapshot || ''}
+        currentFundCode={selectedCode}
+        compareCodes={compareCodes}
+        maxCompare={maxCompare}
+        onClose={() => setStockTarget(null)}
+        onSelectFund={handleSelectFund}
+        onToggleCompare={handleToggleCompare}
       />
 
       <FilterDrawer

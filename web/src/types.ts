@@ -61,6 +61,52 @@ export interface SearchHit {
   status: string;
 }
 
+export interface ManagerSearchHit {
+  person_key: string;
+  name: string;
+  company: string;
+  active_cnt: number;
+  total_cnt: number;
+}
+
+export interface StockSearchHit {
+  symbol: string;
+  stock_name: string;
+  fund_cnt: number;
+}
+
+export interface SearchResponse {
+  query: string;
+  items: SearchHit[];
+  managers?: ManagerSearchHit[];
+  stocks?: StockSearchHit[];
+  stock_report_date?: string | null;
+}
+
+export interface StockHolderItem {
+  ts_code: string;
+  fund_name: string;
+  fund_type: string;
+  market: string;
+  management: string;
+  rank_in_fund: number | null;
+  ratio_pct: number | null;
+  mkv_wan: number | null;
+  latest_net_asset: number | null;
+  ret_1y: number | null;
+  mdd_1y: number | null;
+  sharpe_1y: number | null;
+}
+
+export interface StockHoldersResponse {
+  symbol: string;
+  stock_name: string | null;
+  report_date: string;
+  holder_count: number;
+  total_mkv_yi: number;
+  items: StockHolderItem[];
+}
+
 export interface ScreenerRow {
   ts_code: string;
   name: string;
@@ -103,6 +149,10 @@ export interface ScreenerRow {
   scale_change_yoy: number | null;
   money_7d_yield_mean: number | null;
   money_7d_yield_latest: number | null;
+  etf_trade_date?: string | null;
+  etf_close?: number | null;
+  etf_premium_rate?: number | null;
+  etf_avg_amount_20d?: number | null;
 }
 
 export interface ScreenerResponse {
@@ -218,6 +268,9 @@ export interface MetricRow {
   peer_rank: number | null;
   peer_count: number | null;
   peer_percentile: number | null;
+  peer_avg_return?: number | null;
+  peer_avg_y7d?: number | null;
+  peer_excess?: number | null;
   money_7d_yield_mean: number | null;
   money_7d_yield_latest: number | null;
   total_fee_rate_pct: number | null;
@@ -256,6 +309,9 @@ export interface DividendRow {
   div_cash: number | null;
   base_date: string | null;
   source: string | null;
+  per_10_cash?: number | null;
+  ex_unit_nav?: number | null;
+  est_100k_cash?: number | null;
 }
 
 export interface SplitRow {
@@ -268,8 +324,13 @@ export interface SplitRow {
 
 export interface CurrentManager {
   name: string;
+  person_key?: string | null;
   begin_date: string | null;
   tenure_years: number | null;
+  tenure_return?: number | null;
+  tenure_ann_return?: number | null;
+  tenure_mdd?: number | null;
+  tenure_y7d_mean?: number | null;
 }
 
 export interface ManagerChangePin {
@@ -277,13 +338,66 @@ export interface ManagerChangePin {
   names: string[];
 }
 
+export interface LatestDailyInfo {
+  date: string;
+  unit_nav?: number | null;
+  accum_nav?: number | null;
+  adj_nav?: number | null;
+  daily_return_pct?: number | null;
+  ret_basis?: 'adj' | 'unit' | null;
+  yield_7d_pct?: number | null;
+  income_per_10k?: number | null;
+  source?: string | null;
+}
+
+export interface DcaReturnRow {
+  window: string;
+  cadence: 'weekly' | 'monthly';
+  is_complete: boolean;
+  periods: number;
+  dca_return: number | null;
+  lump_return: number | null;
+  diff_return: number | null;
+  start_date: string | null;
+  end_date: string | null;
+}
+
+export interface NavHistoryRow {
+  date: string;
+  unit_nav?: number | null;
+  accum_nav?: number | null;
+  adj_nav?: number | null;
+  daily_return_pct?: number | null;
+  ret_basis?: 'adj' | 'unit' | null;
+  div_cash?: number | null;
+  split_ratio?: number | null;
+  yield_7d_pct?: number | null;
+  income_per_10k?: number | null;
+  source?: string | null;
+}
+
+export interface NavHistoryResponse {
+  ts_code: string;
+  is_money: boolean;
+  is_adj_unreliable: boolean;
+  total: number;
+  page: number;
+  page_size: number;
+  max_page: number;
+  year: number | null;
+  years: number[];
+  items: NavHistoryRow[];
+}
+
 export interface FundOverviewResponse {
   snapshot_date: string;
   profile: FundProfile;
+  latest_daily?: LatestDailyInfo | null;
   current_managers?: CurrentManager[];
   manager_changes?: ManagerChangePin[];
   metrics: MetricRow[];
   metrics_by_window: Record<string, MetricRow>;
+  dca_returns?: DcaReturnRow[];
   yearly_returns: YearlyReturnRow[];
   dividends: DividendRow[];
   splits: SplitRow[];
@@ -329,6 +443,10 @@ export interface HoldingsResponse {
   asset: {
     src_code: string;
     has_leverage_gt_100: boolean;
+    latest_snapshot?: {
+      end_date: string;
+      items: { asset_type: string; ratio: number }[];
+    } | null;
     stacked: StackedData;
     rows: Record<string, unknown>[];
   };
@@ -353,6 +471,15 @@ export interface HoldingsResponse {
     amount_wan: number | null;
     ratio_pct: number | null;
     ratio_source?: string | null;
+    diff_status?: 'new' | 'up' | 'down' | 'flat' | 'unknown';
+    prev_ratio_pct?: number | null;
+    delta_ratio_pct?: number | null;
+    streak_q?: number | null;
+  }[];
+  exited_top10?: {
+    symbol: string;
+    stock_name: string | null;
+    prev_ratio_pct: number | null;
   }[];
   top10_meta: {
     query_code: string;
@@ -366,16 +493,64 @@ export interface HoldingsResponse {
       ann_date: string | null;
       ann_date_est: string | null;
     } | null;
+    prev_end_date?: string | null;
+    diff_summary?: {
+      has_prev: boolean;
+      new_count: number;
+      up_count: number;
+      down_count: number;
+      flat_count: number;
+      retained_count: number;
+      exited_count: number;
+    } | null;
   };
   bonds: {
     src_code: string;
-    rows: Record<string, unknown>[];
+    rows: {
+      end_date?: string | null;
+      ann_date?: string | null;
+      rank?: number | null;
+      bond_code?: string | null;
+      symbol?: string | null;
+      bond_name?: string | null;
+      nav_ratio?: number | null;
+      mkv?: number | null;
+      mkv_unit?: string | null;
+      source?: string | null;
+      diff_status?: 'new' | 'up' | 'down' | 'flat' | 'unknown';
+      prev_ratio_pct?: number | null;
+      delta_ratio_pct?: number | null;
+    }[];
+    meta?: {
+      has_prev: boolean;
+      curr_end_date: string | null;
+      prev_end_date: string | null;
+      top5_sum_pct: number | null;
+      total_sum_pct: number | null;
+      new_count: number;
+      up_count: number;
+      down_count: number;
+      flat_count: number;
+    } | null;
   };
+}
+
+export interface HolderStructureRow {
+  end_date: string;
+  ann_date?: string | null;
+  ann_date_est?: string | null;
+  inst_ratio: number | null;
+  retail_ratio: number | null;
+  internal_ratio: number | null;
+  total_share?: number | null;
+  share_unit?: string | null;
+  source?: string | null;
 }
 
 export interface ScaleManagersResponse {
   ts_code: string;
   is_quarterly: boolean;
+  is_money?: boolean;
   scale: {
     end_date: string;
     merged_net_asset_yi: number | null;
@@ -393,6 +568,11 @@ export interface ScaleManagersResponse {
     end_date: string | null;
     ann_date: string | null;
     resume: string | null;
+    tenure_days?: number | null;
+    tenure_return?: number | null;
+    tenure_ann_return?: number | null;
+    tenure_mdd?: number | null;
+    tenure_y7d_mean?: number | null;
   }[];
   manager_timeline: {
     name: string;
@@ -403,16 +583,149 @@ export interface ScaleManagersResponse {
     tenure_years: number;
     edu: string;
     gender: string;
+    tenure_return?: number | null;
+    tenure_ann_return?: number | null;
+    tenure_mdd?: number | null;
+    tenure_y7d_mean?: number | null;
   }[];
+  holder_structure?: {
+    src_code: string;
+    rows: HolderStructureRow[];
+  } | null;
   null_begin_count: number;
   as_of_date: string;
   close_date: string | null;
+}
+
+export interface CompareOverlapResponse {
+  codes: string[];
+  fund_meta: Record<
+    string,
+    {
+      name: string;
+      end_date: string | null;
+      source?: string;
+      count: number;
+      sum_ratio_pct?: number | null;
+      suppressed: boolean;
+    }
+  >;
+  count_matrix: number[][];
+  weight_matrix: (number | null)[][];
+  shared_stocks: {
+    key: string;
+    symbol: string;
+    stock_name: string | null;
+    held_count: number;
+    weights: Record<string, number | null>;
+    sum_weight_pct: number;
+  }[];
+}
+
+export interface ManagerFundItem {
+  ts_code: string;
+  fund_name: string;
+  fund_type: string;
+  market: string;
+  status: string;
+  management: string;
+  main_code: string | null;
+  is_main_share: boolean;
+  is_money: boolean;
+  begin_date: string | null;
+  end_date: string | null;
+  tenure_years: number | null;
+  latest_net_asset: number | null;
+  ret_1y: number | null;
+  y7d_1y: number | null;
+  mdd_1y: number | null;
+  sharpe_1y: number | null;
+  rank_1y: number | null;
+  count_1y: number | null;
+  pct_1y: number | null;
+  ann_3y: number | null;
+  ret_inc: number | null;
+}
+
+export interface ManagerProfileResponse {
+  name: string;
+  person_key: string | null;
+  person_key_inferred: boolean;
+  gender: string | null;
+  birth_year: string | null;
+  edu: string | null;
+  companies: string[];
+  resume: string | null;
+  snapshot_date: string;
+  first_begin_date: string | null;
+  career_years: number | null;
+  active_share_count: number;
+  active_fund_group_count: number;
+  past_share_count: number;
+  active_merged_aum: number | null;
+  active_funds: ManagerFundItem[];
+  past_funds: ManagerFundItem[];
+}
+
+export interface AcFeeCompare {
+  a_code: string;
+  a_name: string;
+  c_code: string;
+  c_name: string;
+  a_front_std_pct: number;
+  a_front_10pct: number;
+  a_sales_pct: number;
+  c_sales_pct: number;
+  a_op_pct: number | null;
+  c_op_pct: number | null;
+  annual_diff_pct: number;
+  breakeven_days_10pct: number;
+  breakeven_days_std: number;
+  a_free_redeem: string | null;
+  c_free_redeem: string | null;
+  self_is: 'A' | 'C' | 'OTHER';
+}
+
+export interface FeeSummary {
+  mgmt_fee_pct: number | null;
+  custody_fee_pct: number | null;
+  sales_fee_pct: number | null;
+  sales_fee_known: boolean;
+  operating_total_pct: number | null;
+  front_load_std_pct: number | null;
+  front_load_10pct: number | null;
+  penalty_7d_pct: number | null;
+  free_redemption_cond: string | null;
+  min_redemption_rate_pct?: number | null;
+  min_redemption_cond?: string | null;
+  ac_compare: AcFeeCompare | null;
+}
+
+export interface DividendSummary {
+  total_count: number;
+  recent_1y_count: number;
+  total_cash_div: number | null;
+  latest_ex_date: string | null;
+  rows: {
+    ex_date: string | null;
+    ann_date: string | null;
+    record_date: string | null;
+    pay_date: string | null;
+    div_proc: string | null;
+    div_cash: number | null;
+    source: string | null;
+    per_10_cash?: number | null;
+    ex_unit_nav?: number | null;
+    est_100k_cash?: number | null;
+  }[];
 }
 
 export interface FeesDqResponse {
   ts_code: string;
   basic_m_fee: number | null;
   basic_c_fee: number | null;
+  fee_summary?: FeeSummary;
+  dividends_summary?: DividendSummary;
   fees: {
     fee_type: string;
     cond_raw: string | null;
@@ -503,11 +816,49 @@ export interface CompareResponse {
   yearly?: YearlyReturnRow[];
 }
 
+export interface SchedulerJobStatus {
+  job_id: string;
+  task: string;
+  label: string;
+  schedule: string;
+  last_key: string | null;
+  last_status: 'ok' | 'degraded' | 'failed' | 'skipped' | 'never' | string;
+  last_rows: number;
+  last_finished: string | null;
+  detail: Record<string, unknown> | null;
+  total_runs: number;
+  ok_runs: number;
+  degraded_runs: number;
+  failed_runs: number;
+}
+
+export interface SystemHealth {
+  tushare_status: 'ok' | 'degraded' | 'failed' | 'unknown' | string;
+  degraded: boolean;
+  category: string | null;
+  reason: string | null;
+  degraded_since: string | null;
+  last_checked: string | null;
+  last_tushare_ok_at: string | null;
+  fallback_active: boolean;
+  fallback_last_run: string | null;
+  fallback_last_rows: number;
+  fallback_last_funds: number;
+  fallback_total_rows: number;
+  fallback_dates: string[];
+  fallback_error: string | null;
+  latest_nav_date: string | null;
+  latest_nav_sources: Record<string, number>;
+  remediation: string;
+  scheduler_jobs: SchedulerJobStatus[];
+}
+
 export interface StatusResponse {
   snapshot_date: string | null;
   exact_giant: boolean;
   db_size: string;
   refreshed_at: string;
+  system_health?: SystemHealth;
   tables: {
     table_name: string;
     milestone: string;

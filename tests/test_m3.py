@@ -17,9 +17,20 @@ from fund_quant.calc.m3_meta import (
     parse_quarter_label,
     strip_share_suffix,
 )
-from fund_quant.collect import reports
+from fund_quant.collect import master, reports
 from fund_quant.exceptions import TushareAuthError
 from fund_quant.sources import tushare_client as tsc
+
+
+def test_manager_rejects_end_before_begin():
+    raw = pd.DataFrame([
+        {"ts_code": "025701.OF", "name": "Manager A", "begin_date": "20251010", "end_date": "20200606"},
+        {"ts_code": "026435.OF", "name": "Manager B", "begin_date": "20260804", "end_date": None},
+        {"ts_code": "000001.OF", "name": "Manager C", "begin_date": None, "end_date": "20200606"},
+    ])
+    rows = master._prepare_manager_rows(raw)
+    assert rows["ts_code"].tolist() == ["026435.OF", "000001.OF"]
+    assert rows["begin_date"].iloc[0] == date(2026, 8, 4)
 
 
 def test_estimate_ann_date_statutory_deadlines():
@@ -217,6 +228,18 @@ def test_parse_operating_and_tiered_fee_dataframes():
     op_recs = reports._parse_operating_fee_df("000001.OF", op_df)
     assert len(op_recs) == 2
     assert {r["fee_type"]: r["rate"] for r in op_recs} == {"管理费": Decimal("1.20"), "托管费": Decimal("0.20")}
+
+    floating = "管理费根据持有期间的业绩确定。" * 20
+    row_fees = pd.DataFrame([
+        ["管理费率", floating],
+        ["托管费率", "0.20%（每年）"],
+        ["销售服务费率", "0.60%（每年）"],
+    ])
+    parsed = {r["fee_type"]: r for r in reports._parse_operating_fee_df("000001.OF", row_fees)}
+    assert parsed["管理费"]["raw_rate"] == floating
+    assert parsed["管理费"]["rate"] is None
+    assert parsed["托管费"]["rate"] == Decimal("0.20")
+    assert parsed["销售服务费"]["rate"] == Decimal("0.60")
 
     tier_df = pd.DataFrame({
         "适用期限": ["小于7天", "大于等于7天，小于30天", "大于等于2年"],

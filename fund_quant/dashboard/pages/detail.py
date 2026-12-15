@@ -43,6 +43,7 @@ from ..queries import (
     cached_index_series,
     cached_industry_allocation,
     cached_latest_bond_holdings,
+    cached_money_yield_series,
     cached_snapshot_meta,
     cached_stock_holding_periods,
     cached_top10_stock_holding,
@@ -71,6 +72,7 @@ from ..transforms import (
     format_rank,
     format_ratio,
     format_yi,
+    merge_money_7d_frames,
     normalize_nav_series,
     prepare_industry_area_frame,
     prepare_manager_timeline,
@@ -219,7 +221,7 @@ def render_detail_panel(
         )
     if is_money:
         render_notice(
-            "货币类/短期理财债不计算净值回撤与夏普比率，改按复利 7 日年化收益率展示（Tushare 摊余成本货基原始净值最新截止 2026-06-12）。",
+            "货币类/短期理财债不计算净值回撤与夏普比率，改按 7 日年化收益率展示（优先采用 AkShare 官方每日 7 日年化，历史缺口由 Tushare 复利净值无缝衔接）。",
             kind="info",
         )
 
@@ -358,10 +360,12 @@ def render_detail_panel(
         divs_df, splits_df = cached_fund_events(cur_code)
         yr_df = cached_fund_yearly_returns((cur_code,))
 
-        if nav_df.empty:
-            render_notice("该基金在 fund_nav 中暂无净值记录。", kind="info")
+        my_df = cached_money_yield_series(cur_code) if is_money else pd.DataFrame()
+        if nav_df.empty and my_df.empty:
+            render_notice("该基金在 fund_nav 与 fund_money_yield 中暂无净值/收益记录。", kind="info")
         elif is_money:
-            y7_df = compute_money_7d_frame(nav_df["nav_date"].tolist(), nav_df["adj_nav_src"].tolist())
+            der_y7 = compute_money_7d_frame(nav_df["nav_date"].tolist(), nav_df["adj_nav_src"].tolist()) if not nav_df.empty else None
+            y7_df = merge_money_7d_frames(der_y7, my_df)
             with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
                 m_mode = st.segmented_control(
                     "曲线视图", ["7日年化收益率", "复利累计净值"], default="7日年化收益率",

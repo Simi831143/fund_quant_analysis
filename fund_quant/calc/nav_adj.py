@@ -71,9 +71,10 @@ from typing import Iterable
 import pandas as pd
 from sqlalchemy import select, text
 
-from ..collect.upsert import upsert
 from ..db import get_engine
+from ..domain import MONEY_FUND_TYPES
 from ..models import DataQualityIssue, Fund, FundDividend, FundNav, FundNavAdj, FundSplit
+from ..persistence import upsert
 
 log = logging.getLogger(__name__)
 
@@ -81,7 +82,7 @@ CALC_VERSION_V1 = "v1"
 CALC_VERSION_V2 = "v2"
 DEFAULT_CALC_VERSION = CALC_VERSION_V2
 IMPLEMENTED_DIV_PROCS = frozenset({"实施"})
-AMORTIZED_COST_FUND_TYPES = frozenset({"货币型", "短期理财债券型"})
+AMORTIZED_COST_FUND_TYPES = MONEY_FUND_TYPES
 
 # Deterministic tolerances for B1 / B2 / B4 / P4 / Q2 / Q3 / fix3
 DIV_ACCUM_ABS_TOL = 0.002
@@ -1310,9 +1311,10 @@ def calculate_nav_adj_all(
     use_net_ex_date: bool = True,
     write_issues: bool = True,
     crowd_index: MarketCrowdIndex | None = None,
+    engine=None,
 ) -> dict:
     """Compute and upsert `fund_nav_adj` (and B1/B2/B4/Q1-Q4 quality issues) for funds in `fund_nav`."""
-    eng = get_engine()
+    eng = engine or get_engine()
     if codes is None:
         with eng.connect() as c:
             # Cover every ts_code present in fund_nav (including codes absent from fund master) for 1:1 alignment
@@ -1343,6 +1345,7 @@ def calculate_nav_adj_all(
     for i in range(0, total_funds, batch_size):
         batch = codes[i:i + batch_size]
         with eng.connect() as c:
+            input_as_of = c.execute(text("SELECT statement_timestamp()")).scalar_one()
             nav_all = pd.read_sql(
                 select(
                     FundNav.ts_code, FundNav.nav_date, FundNav.unit_nav,
@@ -1399,13 +1402,18 @@ def calculate_nav_adj_all(
 
         if frames:
             out = pd.concat(frames, ignore_index=True)
-            total_rows += upsert(FundNavAdj.__table__, out, ["ts_code", "nav_date", "calc_version"])
+            out["calculated_at"] = input_as_of
+            with eng.begin() as c:
+                total_rows += upsert(
+                    FundNavAdj.__table__, out, ["ts_code", "nav_date", "calc_version"], conn=c,
+                )
 
         if write_issues and batch_issues:
             df_iss = pd.DataFrame(batch_issues).drop_duplicates(
                 ["table_name", "ts_code", "date", "rule"], keep="last"
             )
-            upsert(DataQualityIssue.__table__, df_iss, ["table_name", "ts_code", "date", "rule"])
+            with eng.begin() as c:
+                upsert(DataQualityIssue.__table__, df_iss, ["table_name", "ts_code", "date", "rule"], conn=c)
             for rname, cnt in df_iss["rule"].value_counts().items():
                 issue_counts[rname] = issue_counts.get(rname, 0) + int(cnt)
             total_issues += len(df_iss)

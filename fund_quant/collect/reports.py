@@ -36,7 +36,6 @@ from ..config import settings
 from ..db import get_engine
 from ..exceptions import FatalTaskError
 from ..models import (
-    CollectTask,
     DataQualityIssue,
     Fund,
     FundAssetAllocation,
@@ -48,14 +47,13 @@ from ..models import (
     FundShareScale,
     FundStockHolding,
 )
+from ..domain import MONEY_FUND_TYPES as AMORTIZED_TYPES
 from ..sources import akshare_client as akc
 from ..sources import tushare_client as tsc
 from .checkpoint import get_done_keys, run_resumable
 from .upsert import parse_dates, upsert
 
 log = logging.getLogger(__name__)
-
-AMORTIZED_TYPES = frozenset({"货币型", "短期理财债券型"})
 
 
 def _is_offset_limit_error(exc: BaseException) -> bool:
@@ -621,6 +619,72 @@ def collect_ak_hold_structure_market(*, force: bool = False) -> dict:
     return run_resumable("m3_ak_hold_structure_market", ["all"], _one, workers=1, force=force, log_every=1)
 
 
+def collect_ak_hold_structure_individual(
+    codes: list[str], *, force: bool = False, retry_failed_only: bool = False,
+) -> dict:
+    """Collect individual Eastmoney holder ratios in source percentage units."""
+    with get_engine().connect() as c:
+        known = c.execute(text("""
+            SELECT ts_code, split_part(ts_code, '.', 1)
+            FROM fund
+            WHERE split_part(ts_code, '.', 1) IN (
+                SELECT split_part(code, '.', 1) FROM unnest(CAST(:codes AS text[])) u(code)
+            )
+        """), {"codes": codes}).all()
+    by_prefix: dict[str, list[str]] = defaultdict(list)
+    for code, prefix in known:
+        by_prefix[prefix].append(code)
+    eligible = {
+        code for code, prefix in known
+        if len(by_prefix[prefix]) == 1 and re.fullmatch(r"[0-9]{6}", prefix)
+    }
+    skipped = sorted(set(codes) - eligible)
+    sse_dates = load_sse_open_dates()
+
+    def _one(tc: str) -> int:
+        df = akc.call("fund_holder_structure_individual_em", symbol=tc.split(".")[0])
+        if df.empty or df.iloc[0]["holders"] is None:
+            return 0
+        payload = df.iloc[0]["holders"]
+        dates = payload["categories"]
+        columns = {"机构持有比例": "inst_ratio", "个人持有比例": "retail_ratio", "内部持有比例": "internal_ratio"}
+        series = {
+            columns[row["name"]]: row["data"] for row in payload["series"] if row["name"] in columns
+        }
+        if any(len(values) != len(dates) for values in series.values()):
+            raise ValueError(f"Eastmoney holder series length mismatch for {tc}")
+        rows = []
+        for i, raw_date in enumerate(dates):
+            period = date.fromisoformat(raw_date)
+            if period > date.today():
+                raise ValueError(f"Invalid Eastmoney holder report date {raw_date!r} for {tc}")
+            if (period.month, period.day) not in {(6, 30), (12, 31)}:
+                # The same series can also contain listing disclosures. Only periodic
+                # reports have the half-year / year-end announcement estimator below.
+                continue
+            ratios = {col: to_decimal(values[i]) for col, values in series.items()}
+            if not any(value is not None for value in ratios.values()):
+                continue
+            if any(value is not None and not 0 <= value <= 100 for value in ratios.values()):
+                raise ValueError(f"Invalid Eastmoney holder percentage for {tc} on {period}")
+            rows.append({
+                "ts_code": tc, "end_date": period, "ann_date": None,
+                "ann_date_est": estimate_ann_date(period, sse_dates), "ann_date_is_est": True,
+                "source": "eastmoney", **ratios,
+            })
+        if not rows:
+            return 0
+        out = pd.DataFrame(rows).drop_duplicates("end_date", keep="last")
+        return upsert(FundHolderStructure.__table__, out, ["ts_code", "end_date", "ann_date", "source"])
+
+    summary = run_resumable(
+        "m3_eastmoney_holder_individual",
+        list(dict.fromkeys(code for code in codes if code in eligible)), _one,
+        workers=1, force=force, retry_failed_only=retry_failed_only,
+    )
+    return {**summary, "unmatched_or_ambiguous": skipped}
+
+
 def collect_ak_null_status_meta(*, retry_failed_only: bool = False, force: bool = False) -> dict:
     """HANDOFF §6.4: Enrich `status IS NULL` funds that have NAV via `fund_individual_basic_info_xq`;
     flag `status IS NULL` funds without NAV as `suspected_invalid_code` in `data_quality_issue`.
@@ -727,7 +791,7 @@ def _parse_operating_fee_df(tc: str, df: pd.DataFrame) -> list[dict]:
     out: list[dict] = []
     if df.empty:
         return out
-    vals = [str(v).strip() for v in df.iloc[0].tolist()]
+    vals = [str(v).strip() for v in df.to_numpy().ravel()]
     label_map = {
         "管理费率": "管理费",
         "托管费率": "托管费",
@@ -750,7 +814,7 @@ def _parse_operating_fee_df(tc: str, df: pd.DataFrame) -> list[dict]:
             "cond_raw": "年费率",
             "rate": rate,
             "fixed_fee": fixed,
-            "raw_rate": raw_r[:128],
+            "raw_rate": raw_r,
             "source": "akshare",
         })
     return out
@@ -970,11 +1034,19 @@ def collect_ak_industry_alloc(
             raise
         if df.empty or "行业类别" not in df.columns:
             return 0
+        _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
         recs = []
         for _, r in df.iterrows():
-            ts = pd.to_datetime(r.get("截止时间"), errors="coerce")
+            raw_dt = str(r.get("截止时间") or "").strip()
             ind = str(r.get("行业类别") or "").strip()
-            if pd.isna(ts) or not ind:
+            if not _ISO_DATE_RE.match(raw_dt) or not ind or _ISO_DATE_RE.match(ind):
+                continue
+            ts = pd.to_datetime(raw_dt, format="%Y-%m-%d", errors="coerce")
+            if pd.isna(ts):
+                continue
+            nav_rat = to_decimal(r.get("占净值比例"))
+            mkv_val = to_decimal(r.get("市值"))
+            if nav_rat is None and mkv_val is None:
                 continue
             ed = ts.date()
             est = estimate_ann_date(ed, sse_dates, report_type="auto", non_quarter_workdays=15)
@@ -985,8 +1057,8 @@ def collect_ak_industry_alloc(
                 "ann_date_est": est,
                 "ann_date_is_est": est is not None,
                 "industry": ind[:128],
-                "nav_ratio": to_decimal(r.get("占净值比例")),
-                "mkv": to_decimal(r.get("市值")),
+                "nav_ratio": nav_rat,
+                "mkv": mkv_val,
                 "mkv_unit": "万元",
                 "rank": int(r["序号"]) if pd.notna(r.get("序号")) and str(r["序号"]).isdigit() else None,
                 "source": "akshare",
@@ -1422,3 +1494,131 @@ def collect_ak_null_status_overview_em(
         workers=1, retry_failed_only=retry_failed_only, force=force, log_every=20,
     )
 
+
+def collect_quarterly_tushare_incremental(
+    start_date: str,
+    end_date: str | None = None,
+    *,
+    share_batch_size: int = 100,
+    portfolio_batch_size: int = 50,
+    workers: int | None = None,
+    force: bool = True,
+    task_prefix: str = "m7_qtr_ts",
+) -> dict:
+    """Incremental Tushare `fund_share` & `fund_portfolio` update during quarterly disclosure windows.
+
+    Queries live funds in multi-code batches bounded by `start_date`/`end_date`, archives raw
+    `.json.gz` via `tushare_client.query`, and directly upserts normalized rows into
+    `fund_share_scale` and `fund_stock_holding`. Aborts immediately on `FatalTaskError`.
+    """
+    eng = get_engine()
+    sd = start_date.replace("-", "")
+    ed = end_date.replace("-", "") if end_date else date.today().strftime("%Y%m%d")
+    w = workers if workers is not None else settings.tushare_workers
+    sse_dates = load_sse_open_dates(eng)
+    ann_cache: dict[date, date | None] = {}
+
+    def _est(d: date | None) -> date | None:
+        if d is None:
+            return None
+        if d not in ann_cache:
+            ann_cache[d] = estimate_ann_date(d, sse_dates, report_type="auto")
+        return ann_cache[d]
+
+    with eng.connect() as c:
+        live_rows = c.execute(text("""
+            SELECT ts_code, fund_type FROM fund
+            WHERE status = 'L' OR status IS NULL
+            ORDER BY ts_code
+        """)).fetchall()
+
+    all_live = [r[0] for r in live_rows]
+    non_money_live = [r[0] for r in live_rows if r[1] not in AMORTIZED_TYPES]
+
+    share_bmap = _make_batch_map(all_live, share_batch_size, prefix="sh")
+    pf_bmap = _make_batch_map(non_money_live, portfolio_batch_size, prefix="pf")
+
+    def _share_batch(k: str) -> int:
+        df = tsc.query(
+            "fund_share", paged=True, page_size=3000,
+            ts_code=",".join(share_bmap[k]), start_date=sd, end_date=ed,
+        )
+        if df.empty:
+            return 0
+        out = df.rename(columns={"trade_date": "end_date"}).copy()
+        out = parse_dates(out, ["end_date"])
+        out = out[out["ts_code"].notna() & out["end_date"].notna()]
+        if out.empty:
+            return 0
+        out = out.drop_duplicates(["ts_code", "end_date"], keep="last")
+        out["source"] = "tushare"
+        out["share_unit"] = "万份"
+        out["ann_date"] = None
+        if "market" not in out.columns:
+            out["market"] = None
+        out["ann_date_est"] = [
+            _est(d) if (mk != "E" or (d.month, d.day) in ((3, 31), (6, 30), (9, 30), (12, 31))) else None
+            for d, mk in zip(out["end_date"], out["market"])
+        ]
+        out["ann_date_is_est"] = out["ann_date_est"].notna()
+        return upsert(FundShareScale.__table__, out, ["ts_code", "end_date", "source"])
+
+    def _pf_upsert_codes(codes_sub: list[str]) -> int:
+        try:
+            df = tsc.query(
+                "fund_portfolio", paged=True, page_size=8000,
+                ts_code=",".join(codes_sub), start_date=sd, end_date=ed,
+            )
+        except FatalTaskError:
+            raise
+        except Exception as exc:
+            if _is_offset_limit_error(exc) and len(codes_sub) > 1:
+                mid = len(codes_sub) // 2
+                return _pf_upsert_codes(codes_sub[:mid]) + _pf_upsert_codes(codes_sub[mid:])
+            raise
+        if df.empty:
+            return 0
+        need_cols = ["ts_code", "ann_date", "end_date", "symbol", "mkv", "amount", "stk_mkv_ratio", "stk_float_ratio"]
+        for c in need_cols:
+            if c not in df.columns:
+                df[c] = None
+        buf = list(df[need_cols].itertuples(index=False, name=None))
+        return _flush_stock_holding_chunk(eng, buf)
+
+    def _pf_batch(k: str) -> int:
+        return _pf_upsert_codes(pf_bmap[k])
+
+    share_res = run_resumable(
+        f"{task_prefix}_share", list(share_bmap.keys()), _share_batch,
+        workers=w, force=force, log_every=100, engine=eng,
+    )
+    # Incrementally merge recent `fund_nav.net_asset` (元) into `fund_share_scale`
+    sd_date = date(int(sd[:4]), int(sd[4:6]), int(sd[6:8]))
+    nav_merged = 0
+    with eng.begin() as c:
+        res_m = c.execute(text("""
+            INSERT INTO fund_share_scale (
+                ts_code, end_date, source, ann_date, ann_date_est, ann_date_is_est,
+                net_asset, asset_unit, fetched_at
+            )
+            SELECT
+                n.ts_code, n.nav_date, 'tushare', n.ann_date, NULL, false,
+                n.net_asset, '元', now()
+            FROM fund_nav n
+            WHERE n.nav_date >= :d0 AND n.net_asset IS NOT NULL
+            ON CONFLICT (ts_code, end_date, source) DO UPDATE SET
+                net_asset = EXCLUDED.net_asset,
+                asset_unit = '元',
+                ann_date = COALESCE(fund_share_scale.ann_date, EXCLUDED.ann_date),
+                ann_date_is_est = CASE
+                    WHEN COALESCE(fund_share_scale.ann_date, EXCLUDED.ann_date) IS NOT NULL THEN false
+                    ELSE fund_share_scale.ann_date_is_est
+                END,
+                fetched_at = now()
+        """), {"d0": sd_date})
+        nav_merged = int(res_m.rowcount or 0)
+    pf_res = run_resumable(
+        f"{task_prefix}_portfolio", list(pf_bmap.keys()), _pf_batch,
+        workers=w, force=force, log_every=200, engine=eng,
+    )
+    return {"share": share_res, "nav_net_asset_merged": nav_merged, "portfolio": pf_res}

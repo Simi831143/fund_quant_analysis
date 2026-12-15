@@ -109,6 +109,7 @@ def collect_fund_nav_daily(
     retry_failed_only: bool = False,
     force: bool = False,
     task_name: str = "fund_nav_daily",
+    workers: int | None = None,
 ) -> dict:
     """Incremental daily fund_nav fetch across the whole market by nav_date."""
     if isinstance(nav_dates, date):
@@ -118,11 +119,12 @@ def collect_fund_nav_daily(
     else:
         date_keys = [d.strftime("%Y%m%d") if isinstance(d, date) else str(d).replace("-", "") for d in nav_dates]
 
+    eff_workers = min(settings.tushare_workers, max(1, len(date_keys))) if workers is None else max(1, min(workers, settings.tushare_workers))
     return run_resumable(
         task_name,
         date_keys,
         _nav_one_date,
-        workers=min(settings.tushare_workers, max(1, len(date_keys))),
+        workers=eff_workers,
         retry_failed_only=retry_failed_only,
         force=force,
         log_every=50,

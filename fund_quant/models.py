@@ -13,6 +13,8 @@ Milestone 4: reference data & exchange-traded fund market data — index_basic, 
              etf_premium_discount (with calc_version, per HANDOFF §0.9).
 Milestone 5: deterministic versioned metrics — fund_metrics (10 trailing windows + peer ranks +
              PIT descriptive fields + calc_params) and fund_yearly_return (calendar-year returns).
+Milestone 7: money-market fund official daily yields — fund_money_yield (raw AkShare/Eastmoney
+             7-day annualized yield % and income per 10,000 units, separate from fund_nav per §0.9).
 
 Conventions
 - Dates from sources are stored as DATE; raw source strings kept where lossy.
@@ -177,6 +179,7 @@ class FundNav(FetchedMixin, Base):
     net_asset: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))
     adj_nav_src: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))  # Tushare original adj_nav
     update_flag: Mapped[str | None] = mapped_column(String(8))
+    adj_input_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         Index("ix_fund_nav_nav_date", "nav_date"),
@@ -346,6 +349,11 @@ class FundStockHolding(FetchedMixin, Base):
             postgresql_nulls_not_distinct=True,
         ),
         Index("ix_fund_stock_holding_end_date", "end_date"),
+        Index(
+            "ix_fund_stock_holding_top10_end_sym",
+            "end_date", "symbol",
+            postgresql_where=text("is_top10 = true"),
+        ),
     )
 
 
@@ -475,7 +483,7 @@ class FundFeeSchedule(FetchedMixin, Base):
     cond_raw: Mapped[str | None] = mapped_column(String(128))
     rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     fixed_fee: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
-    raw_rate: Mapped[str | None] = mapped_column(String(128))
+    raw_rate: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (
         Index(
@@ -822,3 +830,45 @@ class FundYearlyReturn(Base):
     __table_args__ = (
         Index("ix_fund_yearly_yr_peer", "year", "calc_version", "peer_group"),
     )
+
+
+# =====================================================================
+# Milestone 7: Official money-market fund daily yields (AkShare)
+# =====================================================================
+
+
+class FundMoneyYield(FetchedMixin, Base):
+    """Raw daily 7-day annualized yield (%) and income per 10k units for money-market funds.
+
+    Stored separately from `fund_nav` (HANDOFF §0.9) so AkShare official money-market yields
+    never fabricate synthetic rows into `fund_nav`. Upstream percentage values are stored
+    verbatim (`yield_7d_pct = 0.887` means `0.887%`, NOT divided by 100).
+    """
+    __tablename__ = "fund_money_yield"
+    ts_code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    yield_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    income_per_10k: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
+    yield_7d_pct: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    api: Mapped[str | None] = mapped_column(String(32))
+
+    __table_args__ = (
+        Index("ix_fund_money_yield_date", "yield_date"),
+    )
+
+
+class StockBasic(FetchedMixin, Base):
+    """A-share (`stock_basic`) & HK (`hk_basic`) security name dictionary for stock holding display.
+
+    Kept as a compact reference table (< 1 MB) rather than mutating 23M raw rows in
+    `fund_stock_holding` (HANDOFF §0.9). Read-only dashboard queries `LEFT JOIN` on `ts_code`
+    or bare `symbol` to populate Chinese stock names across holdings tables & Ctrl+K search.
+    """
+    __tablename__ = "stock_basic"
+    ts_code: Mapped[str] = mapped_column(String(32), primary_key=True)   # e.g. 600519.SH, 00700.HK
+    symbol: Mapped[str] = mapped_column(String(16), index=True)          # bare code e.g. 600519, 00700
+    name: Mapped[str] = mapped_column(String(128), index=True)           # e.g. 贵州茅台, 腾讯控股
+    market: Mapped[str | None] = mapped_column(String(32))               # 主板/创业板/科创板/北交所/港股主板...
+    industry: Mapped[str | None] = mapped_column(String(64))
+    list_status: Mapped[str | None] = mapped_column(String(4))           # L/D/P
+    list_date: Mapped[date | None] = mapped_column(Date)
+    delist_date: Mapped[date | None] = mapped_column(Date)

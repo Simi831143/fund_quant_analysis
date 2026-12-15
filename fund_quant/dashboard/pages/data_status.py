@@ -11,12 +11,14 @@ import streamlit as st
 
 from ..charts import PLOTLY_CONFIG, fig_dq_summary_bar
 from ..queries import (
+    TABLE_REGISTRY,
     cached_collect_task_summary,
     cached_coverage_summary,
     cached_dq_samples,
     cached_dq_summary,
     cached_log_summary,
     cached_snapshot_meta,
+    cached_system_health,
     cached_table_status,
 )
 from ..style import (
@@ -36,7 +38,7 @@ def render() -> None:
     with hc1:
         render_page_header(
             "数据状态与质量总览",
-            "全库 28 张业务表行数、存储占用、最近更新时间、核心覆盖率、<code>collect_task</code> 断点续跑状态与 <code>data_quality_issue</code> 汇总。",
+            f"全库 {len(TABLE_REGISTRY)} 张业务表行数、存储占用、最近更新时间、核心覆盖率、<code>collect_task</code> 断点续跑状态与 <code>data_quality_issue</code> 汇总。",
             badges=[
                 (f"全库 {meta['db_size']}", "navy"),
                 (f"最新净值日 {meta['max_nav_date']}", "green"),
@@ -49,12 +51,28 @@ def render() -> None:
             exact_giant = st.checkbox(
                 "大表精确 COUNT(*)",
                 value=False,
-                help="默认对 ≥100 万行大表采用 PG 统计估算（秒开）；勾选后全表精确扫描（约 15–40 秒，自动缓存）。",
+                help="大表默认使用 PostgreSQL 行数估算。勾选后读取精确行数和更新时间。",
                 key="ds_exact",
             )
             if st.button("刷新缓存快照", type="primary", width="stretch", key="ds_refresh"):
                 st.cache_data.clear()
                 st.rerun()
+
+    health = cached_system_health()
+    if health.get("degraded"):
+        fb_dates_txt = ", ".join(health.get("fallback_dates") or []) or "待下次调度"
+        fb_part = (
+            f"AkShare 净值降级已接管（最近入库 {health.get('fallback_last_rows', 0):,d} 行 / "
+            f"{health.get('fallback_last_funds', 0):,d} 只基金，覆盖日期：{fb_dates_txt}）。"
+            if health.get("fallback_active")
+            else "下次 22:00 每日调度将自动改用 AkShare 补齐日频净值。"
+        )
+        render_notice(
+            f"【Tushare 降级告警】当前主源不可用（类别：{health.get('category') or 'unknown'}，"
+            f"原因：{health.get('reason') or '未知'}；始于 {health.get('degraded_since') or '—'}）。"
+            f"{fb_part} {health.get('remediation') or ''}",
+            kind="warn",
+        )
 
     cov = cached_coverage_summary(snap_date)
     ct_tot = cov["collect_task"]
@@ -66,7 +84,7 @@ def render() -> None:
         {
             "label": "全库占用空间",
             "value": str(meta["db_size"]),
-            "sub": "28 张业务表 + 索引",
+            "sub": f"{len(TABLE_REGISTRY)} 张业务表 + 索引",
             "tone": "",
         },
         {
@@ -101,9 +119,36 @@ def render() -> None:
         },
     ], cols=6, white_card=True)
 
+    # M7 scheduler jobs & data-source health card
+    with st.container(border=True):
+        st_lbl = {
+            "ok": "正常 (Tushare 主源)",
+            "degraded": "已降级至 AkShare",
+            "failed": "主备源均异常",
+            "unknown": "待首次巡检",
+        }.get(str(health.get("tushare_status") or "unknown"), "未知")
+        render_section_title(
+            "M7 定时调度与数据源状态",
+            f"主源状态：{st_lbl} · 最新净值日 {health.get('latest_nav_date') or '—'} · AkShare 降级累计 {health.get('fallback_total_rows', 0):,d} 行",
+        )
+        j_rows = [
+            {
+                "任务": j["label"],
+                "计划 (Asia/Shanghai)": j["schedule"],
+                "最近批次": j["last_key"] or "—",
+                "状态": j["last_status"],
+                "最近行数": j["last_rows"],
+                "最近完成": j["last_finished"] or "—",
+                "历史次数 (成功/降级/失败)": f"{j['total_runs']} ({j['ok_runs']}/{j['degraded_runs']}/{j['failed_runs']})",
+            }
+            for j in (health.get("scheduler_jobs") or [])
+        ]
+        if j_rows:
+            st.dataframe(pd.DataFrame(j_rows), width="stretch", hide_index=True)
+
     with st.container(border=True):
         t_tbl, t_cov, t_task, t_dq, t_log = st.tabs([
-            "28 张业务表",
+            f"{len(TABLE_REGISTRY)} 张业务表",
             "覆盖率统计",
             "collect_task 进度",
             "data_quality_issue",
@@ -114,7 +159,7 @@ def render() -> None:
         with t_tbl:
             tdf = cached_table_status(exact_giant=exact_giant)
             ms_filter = st.pills(
-                "按里程碑筛选", options=["M1", "M2", "M3", "M4", "M5"],
+                "按里程碑筛选", options=["M1", "M2", "M3", "M4", "M5", "M7"],
                 selection_mode="multi", label_visibility="collapsed", key="ds_ms",
             ) or []
             show_t = tdf[tdf["milestone"].isin(ms_filter)] if ms_filter else tdf
@@ -143,7 +188,7 @@ def render() -> None:
                     "空间(MB)": st.column_config.NumberColumn(format="%,.1f"),
                 },
             )
-            st.caption("预估行数 ≥ 100 万行的大表默认采用 PostgreSQL n_live_tup / reltuples 估算以保障秒开；最新业务日均走索引查询。alembic_version 未计入 28 张业务表。")
+            st.caption("PG估算行数取自 PostgreSQL 统计。大表更新时间取对应采集记录或最新业务日计算记录。")
 
         # 2. Key coverage breakdown
         with t_cov:
@@ -282,4 +327,4 @@ def render() -> None:
                         "成功率(%)": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.1f%%"),
                     },
                 )
-                st.caption("注：M7 将在此页追加 Tushare 降级 AkShare 实时告警横幅。")
+                st.caption("已接入 M7 Tushare 降级 AkShare 实时告警横幅与调度任务健康面板。")

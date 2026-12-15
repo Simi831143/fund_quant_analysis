@@ -261,10 +261,15 @@ def main() -> int:
     unexplained_live = int(q(eng, """
         SELECT count(*) FROM fund f
         WHERE f.status = 'L'
+          AND (f.found_date IS NULL OR f.found_date <= CURRENT_DATE)
           AND NOT EXISTS (SELECT 1 FROM fund_nav n WHERE n.ts_code = f.ts_code)
           AND NOT EXISTS (
+              SELECT 1 FROM fund_money_yield y WHERE y.ts_code = f.ts_code
+                AND (y.income_per_10k IS NOT NULL OR y.yield_7d_pct IS NOT NULL)
+          )
+          AND NOT EXISTS (
               SELECT 1 FROM data_quality_issue d
-              WHERE d.ts_code = f.ts_code AND d.rule = 'live_fund_no_nav'
+              WHERE d.ts_code = f.ts_code AND d.rule = 'live_fund_no_nav' AND NOT d.resolved
           )
     """).iloc[0, 0])
     check(

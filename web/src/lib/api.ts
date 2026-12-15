@@ -1,16 +1,20 @@
 import type {
+  CompareOverlapResponse,
   CompareResponse,
   FeesDqResponse,
   FundOverviewResponse,
   FundSeriesResponse,
   HoldingsResponse,
+  ManagerProfileResponse,
   MetaResponse,
+  NavHistoryResponse,
   ScaleManagersResponse,
   ScreenerFilters,
   ScreenerResponse,
-  SearchHit,
+  SearchResponse,
   SparklineItem,
   StatusResponse,
+  StockHoldersResponse,
 } from '../types';
 
 const MEM_CACHE = new Map<string, { exp: number; data: unknown }>();
@@ -84,13 +88,14 @@ export function buildScreenerQuery(f: ScreenerFilters): string {
 export const api = {
   meta: () => getJson<MetaResponse>('/api/meta', { ttlMs: 300_000 }),
 
-  search: (q: string, opts?: { limit?: number; includeDelisted?: boolean; signal?: AbortSignal }) => {
+  search: (q: string, opts?: { limit?: number; includeDelisted?: boolean; entities?: boolean; signal?: AbortSignal }) => {
     const p = new URLSearchParams({
       q,
       limit: String(opts?.limit ?? 18),
       include_delisted: (opts?.includeDelisted ?? true) ? '1' : '0',
+      entities: (opts?.entities ?? true) ? '1' : '0',
     });
-    return getJson<{ query: string; items: SearchHit[] }>(`/api/search?${p}`, { ttlMs: 60_000, signal: opts?.signal });
+    return getJson<SearchResponse>(`/api/search?${p}`, { ttlMs: 60_000, signal: opts?.signal });
   },
 
   screener: (f: ScreenerFilters, signal?: AbortSignal) =>
@@ -111,7 +116,7 @@ export const api = {
 
   fundSeries: (
     code: string,
-    opts: { navType: string; benchmark: string; preset: string },
+    opts: { navType: string; benchmark: string; preset: string; startDate?: string | null },
     signal?: AbortSignal,
   ) => {
     const p = new URLSearchParams({
@@ -119,7 +124,21 @@ export const api = {
       preset: opts.preset,
     });
     if (opts.benchmark && opts.benchmark !== 'none') p.set('benchmark', opts.benchmark);
+    if (opts.startDate) p.set('start_date', opts.startDate);
     return getJson<FundSeriesResponse>(`/api/fund/${encodeURIComponent(code)}/series?${p}`, { ttlMs: 300_000, signal });
+  },
+
+  fundNavHistory: (
+    code: string,
+    opts?: { page?: number; pageSize?: number; year?: number | null },
+    signal?: AbortSignal,
+  ) => {
+    const p = new URLSearchParams({
+      page: String(opts?.page ?? 1),
+      page_size: String(opts?.pageSize ?? 20),
+    });
+    if (opts?.year) p.set('year', String(opts.year));
+    return getJson<NavHistoryResponse>(`/api/fund/${encodeURIComponent(code)}/nav_history?${p}`, { ttlMs: 300_000, signal });
   },
 
   fundHoldings: (
@@ -168,6 +187,31 @@ export const api = {
       if (opts.endDate) p.set('end_date', opts.endDate);
     }
     return getJson<CompareResponse>(`/api/compare?${p}`, { ttlMs: 180_000, signal });
+  },
+
+  compareOverlap: (codes: string[], signal?: AbortSignal) => {
+    const p = new URLSearchParams({ codes: codes.join(',') });
+    return getJson<CompareOverlapResponse>(`/api/compare/overlap?${p}`, { ttlMs: 300_000, signal });
+  },
+
+  managerProfile: (
+    opts: { personKey?: string | null; name?: string | null; snapshotDate?: string },
+    signal?: AbortSignal,
+  ) => {
+    const p = new URLSearchParams();
+    if (opts.personKey) p.set('person_key', opts.personKey);
+    if (opts.name) p.set('name', opts.name);
+    if (opts.snapshotDate) p.set('snapshot_date', opts.snapshotDate);
+    return getJson<ManagerProfileResponse>(`/api/manager/profile?${p}`, { ttlMs: 300_000, signal });
+  },
+
+  stockHolders: (
+    opts: { symbol: string; snapshotDate?: string; limit?: number },
+    signal?: AbortSignal,
+  ) => {
+    const p = new URLSearchParams({ symbol: opts.symbol, limit: String(opts.limit ?? 80) });
+    if (opts.snapshotDate) p.set('snapshot_date', opts.snapshotDate);
+    return getJson<StockHoldersResponse>(`/api/stock/holders?${p}`, { ttlMs: 300_000, signal });
   },
 
   status: (opts?: { exactGiant?: boolean; refresh?: boolean; snapshotDate?: string }, signal?: AbortSignal) => {

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Iterable
 
 import pandas as pd
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from ..config import settings
@@ -843,6 +844,54 @@ def collect_etf_daily_by_date(
         task_name, keys, _one,
         workers=min(workers, settings.tushare_workers),
         retry_failed_only=retry_failed_only, force=force, log_every=20,
+    )
+
+
+def backfill_missing_etf_adj_factors(
+    *,
+    min_date: str | None = None,
+    workers: int = 4,
+    task_name: str = "m7_repair_etf_adj_codes",
+    force: bool = False,
+    engine: Engine | None = None,
+) -> dict:
+    """Backfill Tushare `fund_adj` (`paged=True`) by `ts_code` for ETFs with NULL `adj_factor`.
+
+    Upserts only `(ts_code, trade_date, adj_factor, source)` so existing OHLCV / `has_quote`
+    columns are never overwritten.
+    """
+    eng = engine or get_engine()
+    where = "WHERE has_quote = true AND adj_factor IS NULL"
+    params: dict = {}
+    if min_date:
+        where += " AND trade_date >= :min_d"
+        params["min_d"] = min_date
+    with eng.connect() as conn:
+        codes = [
+            str(r[0]) for r in conn.execute(
+                text(f"SELECT DISTINCT ts_code FROM etf_daily {where} ORDER BY ts_code"),
+                params,
+            ).fetchall()
+        ]
+    if not codes:
+        return {"task": task_name, "total": 0, "skipped": 0, "attempted": 0, "ok": 0, "failed_count": 0, "failed": [], "rows": 0}
+
+    def _one(code: str) -> int:
+        kw: dict = {"ts_code": code}
+        if min_date:
+            kw["start_date"] = min_date.replace("-", "")
+        df_adj = tsc.query("fund_adj", paged=True, **kw)
+        a_norm = merge_fund_daily_and_adj(None, df_adj, source="tushare")
+        if a_norm.empty:
+            return 0
+        a_part = a_norm[["ts_code", "trade_date", "adj_factor", "source"]]
+        with eng.begin() as conn:
+            return upsert(EtfDaily.__table__, a_part, ["ts_code", "trade_date"], conn=conn)
+
+    return run_resumable(
+        task_name, codes, _one,
+        workers=min(workers, settings.tushare_workers),
+        force=force, log_every=20,
     )
 
 

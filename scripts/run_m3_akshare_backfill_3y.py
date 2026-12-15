@@ -457,9 +457,18 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
                 recs = []
                 for _, r in df.iterrows():
-                    ts = pd.to_datetime(r.get("截止时间"), errors="coerce")
+                    raw_dt = str(r.get("截止时间") or "").strip()
                     ind = str(r.get("行业类别") or "").strip()
-                    if pd.isna(ts) or not ind:
+                    if not (len(raw_dt) == 10 and raw_dt[4] == "-" and raw_dt[7] == "-") or not ind:
+                        continue
+                    if len(ind) == 10 and ind[4] == "-" and ind[7] == "-" and ind[:4].isdigit():
+                        continue
+                    ts = pd.to_datetime(raw_dt, format="%Y-%m-%d", errors="coerce")
+                    if pd.isna(ts):
+                        continue
+                    nav_rat = to_decimal(r.get("占净值比例"))
+                    mkv_val = to_decimal(r.get("市值"))
+                    if nav_rat is None and mkv_val is None:
                         continue
                     ed = ts.date()
                     est = estimate_ann_date(ed, sse_dates, report_type="auto", non_quarter_workdays=15)
@@ -467,8 +476,8 @@ def main(argv: list[str] | None = None) -> int:
                         "ts_code": tc, "end_date": ed, "ann_date": None,
                         "ann_date_est": est, "ann_date_is_est": est is not None,
                         "industry": ind[:128],
-                        "nav_ratio": to_decimal(r.get("占净值比例")),
-                        "mkv": to_decimal(r.get("市值")),
+                        "nav_ratio": nav_rat,
+                        "mkv": mkv_val,
                         "mkv_unit": "万元",
                         "rank": int(r["序号"]) if pd.notna(r.get("序号")) and str(r["序号"]).isdigit() else None,
                         "source": "akshare",

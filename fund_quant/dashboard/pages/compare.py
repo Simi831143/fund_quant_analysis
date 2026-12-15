@@ -50,6 +50,7 @@ from ..transforms import (
     format_rank,
     format_ratio,
     format_yi,
+    merge_money_7d_frames,
     normalize_nav_series,
     truncate_fund_name,
 )
@@ -139,8 +140,9 @@ def render_compare_panel(
     met_df = bundle["metrics"]
     nav_map = dict(bundle["nav_map"])
     money_src_map = dict(bundle.get("money_src_map", {}))
+    money_yield_map = dict(bundle.get("money_yield_map", {}))
     yr_df = bundle["yearly"]
-    all_money = bool(codes) and all(c in money_src_map for c in codes)
+    all_money = bool(codes) and all((c in money_src_map or c in money_yield_map) for c in codes)
 
     name_only = {}
     if not prof_df.empty:
@@ -172,10 +174,10 @@ def render_compare_panel(
         y7_map: dict[str, pd.DataFrame] = {}
         for c in codes:
             sdf = money_src_map.get(c)
-            if sdf is not None and not sdf.empty:
-                ydf = compute_money_7d_frame(sdf["nav_date"].tolist(), sdf["adj_nav_src"].tolist())
-                if not ydf.empty:
-                    y7_map[c] = ydf
+            der_df = compute_money_7d_frame(sdf["nav_date"].tolist(), sdf["adj_nav_src"].tolist()) if (sdf is not None and not sdf.empty) else None
+            ydf = merge_money_7d_frames(der_df, money_yield_map.get(c))
+            if not ydf.empty:
+                y7_map[c] = ydf
         if y7_map:
             m_max = max(df["nav_date"].max() for df in y7_map.values())
             m_cut = date_range_preset(m_max, m_preset)

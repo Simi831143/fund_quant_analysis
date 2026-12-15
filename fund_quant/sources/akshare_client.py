@@ -4,6 +4,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import re
 import threading
 import time
 from datetime import datetime
@@ -12,6 +13,8 @@ from typing import Any
 
 import akshare as ak
 import pandas as pd
+from curl_cffi import requests
+from akshare.utils.cons import headers
 from sqlalchemy import insert
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
@@ -23,6 +26,25 @@ _rate_lock = threading.Lock()
 _last_call_ts = 0.0
 _archive_lock = threading.Lock()
 _archive_seq = 0
+
+
+def _fund_holder_structure_individual_em(symbol: str) -> pd.DataFrame:
+    """Read the holder series exposed by Eastmoney's public fund data."""
+    if re.fullmatch(r"[0-9]{6}", symbol) is None:
+        raise ValueError(f"Invalid Eastmoney fund code: {symbol!r}")
+    response = requests.get(
+        f"https://fund.eastmoney.com/pingzhongdata/{symbol}.js",
+        headers=headers,
+        timeout=20,
+    )
+    response.raise_for_status()
+    code = re.search(r"""\bvar\s+fS_code\s*=\s*["']([0-9]{6})["']""", response.text)
+    if code is None or code[1] != symbol:
+        raise ValueError(f"Eastmoney response did not identify fund {symbol}")
+    field = re.search(r"\bvar\s+Data_holderStructure\s*=\s*([^;]*);", response.text)
+    if field is None:
+        return pd.DataFrame()
+    return pd.DataFrame({"symbol": [symbol], "holders": [json.loads(field[1])]})
 
 
 def _throttle() -> None:
@@ -115,7 +137,7 @@ def _is_retryable_ak_error(exc: BaseException) -> bool:
     reraise=True,
 )
 def _invoke(api: str, **params: Any) -> pd.DataFrame:
-    fn = getattr(ak, api, None)
+    fn = _fund_holder_structure_individual_em if api == "fund_holder_structure_individual_em" else getattr(ak, api, None)
     if fn is None:
         raise AttributeError(f"akshare has no function '{api}'")
     _throttle()

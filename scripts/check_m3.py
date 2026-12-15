@@ -5,6 +5,8 @@ Strictly read-only against PostgreSQL (no API calls, no mutations).
 """
 from __future__ import annotations
 
+import argparse
+
 import os
 import subprocess
 import sys
@@ -16,6 +18,7 @@ from sqlalchemy import text
 
 from fund_quant.config import settings
 from fund_quant.db import get_engine
+from fund_quant.calc.nav_acceptance import check_nav_inputs
 
 M3_TUSHARE_TASKS = (
     "raw_m3_fund_share",
@@ -59,6 +62,9 @@ def _count_gz(root: Path) -> int:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--frozen-nav-snapshot", action="store_true")
+    args = parser.parse_args()
     t0 = time.time()
     eng = get_engine()
     failures: list[str] = []
@@ -148,29 +154,8 @@ def main() -> int:
 
         print("\n=== 4. Strict M3 acceptance assertions ===", flush=True)
 
-        # 1. Core M1/M2 immutability invariants
-        m2_nav = c.execute(text(
-            "SELECT count(*), sum(unit_nav)::text, sum(accum_nav)::text FROM fund_nav"
-        )).fetchone()
-        m2_adj = c.execute(text("""
-            SELECT count(*), count(*) FILTER (WHERE adj_nav IS NOT NULL), sum(adj_nav)::text
-            FROM fund_nav_adj WHERE calc_version = 'v2'
-        """)).fetchone()
-        nav_ok = (
-            int(m2_nav[0]) == 38961474
-            and m2_nav[1] == "54895406.961828"
-            and m2_nav[2] == "49710064.696508"
-        )
-        adj_ok = (
-            int(m2_adj[0]) == 38961474
-            and int(m2_adj[1]) == 34624308
-            and m2_adj[2] == "49623666.465027"
-        )
-        check(
-            "1. M2 raw fund_nav & fund_nav_adj(v2) invariants untouched",
-            nav_ok and adj_ok,
-            f"fund_nav={m2_nav[0]}, v2={m2_adj[0]}(nonnull={m2_adj[1]}, sum={m2_adj[2]})",
-        )
+        title, ok, detail = check_nav_inputs(c, frozen_snapshot=args.frozen_nav_snapshot)
+        check(f"1. {title}", ok, detail)
 
         # 2. All 10 M3 tables non-empty
         empty_tbls = [t for t, n in counts.items() if n == 0]
@@ -335,20 +320,26 @@ def main() -> int:
             f"assigned_inferred={pk_ok}/{pk_tot}, distinct_person_keys={pk_uniq}",
         )
 
-        # 12. fund_code_lineage covers all 61 orphan NAV codes
-        orph_tot = int(c.execute(text(
-            "SELECT count(DISTINCT ts_code) FROM data_quality_issue WHERE rule='nav_code_not_in_fund'"
-        )).scalar_one())
-        orph_cov = int(c.execute(text("""
-            SELECT count(DISTINCT d.ts_code) FROM data_quality_issue d
-            WHERE d.rule='nav_code_not_in_fund'
-              AND EXISTS (SELECT 1 FROM fund_code_lineage l WHERE l.old_code = d.ts_code)
-        """)).scalar_one())
-        check(
-            "12. fund_code_lineage covers all 61 M2 orphan NAV codes",
-            orph_tot == 61 and orph_cov == 61,
-            f"covered={orph_cov}/{orph_tot}, total_lineage_rows={counts['fund_code_lineage']}",
-        )
+        orphan_status = c.execute(text("""
+            WITH registered AS (
+                SELECT DISTINCT ts_code FROM data_quality_issue WHERE rule='nav_code_not_in_fund'
+            )
+            SELECT count(*) AS reported,
+                   count(*) FILTER (WHERE f.ts_code IS NOT NULL) AS in_master,
+                   count(*) FILTER (WHERE f.ts_code IS NULL AND NOT EXISTS (
+                       SELECT 1 FROM fund_code_lineage l WHERE l.old_code = d.ts_code
+                   )) AS missing_review,
+                   count(*) FILTER (WHERE f.ts_code IS NULL AND EXISTS (
+                       SELECT 1 FROM fund_code_lineage l WHERE l.old_code = d.ts_code
+                   ) AND NOT EXISTS (
+                       SELECT 1 FROM fund_code_lineage l
+                       JOIN fund target ON target.ts_code = l.new_code
+                       WHERE l.old_code = d.ts_code
+                   )) AS unresolved_target
+            FROM registered d LEFT JOIN fund f USING (ts_code)
+        """)).mappings().one()
+        check("12. Historical NAV codes have master entries or lineage reviews",
+              orphan_status["missing_review"] == 0, str(dict(orphan_status)))
 
         # 13. HANDOFF §6.4 data gaps handled: 644 status-NULL no-NAV flagged; 54 with-NAV supplemented; 61 no-mgr checked
         susp_inv = int(c.execute(text(

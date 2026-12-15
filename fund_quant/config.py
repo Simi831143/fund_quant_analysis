@@ -34,6 +34,24 @@ class Settings:
     akshare_min_interval: float = field(default_factory=lambda: float(os.environ.get("AKSHARE_MIN_INTERVAL", "0.7")))
 
     raw_dir: Path = field(default_factory=lambda: Path(os.environ.get("RAW_DIR", ROOT / "data" / "raw")))
+    log_dir: Path = field(default_factory=lambda: Path(os.environ.get("LOG_DIR", ROOT / "logs")))
+
+    # Milestone 7 scheduling & deployment settings (all optional with safe defaults)
+    tz: str = field(default_factory=lambda: os.environ.get("TZ", "Asia/Shanghai"))
+    sched_daily_hour: int = field(default_factory=lambda: int(os.environ.get("SCHED_DAILY_HOUR", "22")))
+    sched_daily_minute: int = field(default_factory=lambda: int(os.environ.get("SCHED_DAILY_MINUTE", "0")))
+    sched_morning_day: str = field(default_factory=lambda: os.environ.get("SCHED_MORNING_DAY", "tue-sat"))
+    sched_morning_hour: int = field(default_factory=lambda: int(os.environ.get("SCHED_MORNING_HOUR", "7")))
+    sched_morning_minute: int = field(default_factory=lambda: int(os.environ.get("SCHED_MORNING_MINUTE", "30")))
+    sched_weekly_day: str = field(default_factory=lambda: os.environ.get("SCHED_WEEKLY_DAY", "sun"))
+    sched_weekly_hour: int = field(default_factory=lambda: int(os.environ.get("SCHED_WEEKLY_HOUR", "3")))
+    sched_quarterly_day: str = field(default_factory=lambda: os.environ.get("SCHED_QUARTERLY_DAY", "sat"))
+    sched_quarterly_hour: int = field(default_factory=lambda: int(os.environ.get("SCHED_QUARTERLY_HOUR", "4")))
+    sched_daily_lookback_days: int = field(default_factory=lambda: int(os.environ.get("SCHED_DAILY_LOOKBACK_DAYS", "5")))
+    sched_auto_recompute_metrics: bool = field(
+        default_factory=lambda: os.environ.get("SCHED_AUTO_RECOMPUTE_METRICS", "true").strip().lower()
+        not in ("0", "false", "no", "off")
+    )
 
 
 settings = Settings()

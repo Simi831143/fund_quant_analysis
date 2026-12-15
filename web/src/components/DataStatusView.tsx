@@ -2,12 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 import type { EChartsCoreOption } from 'echarts';
 import {
   Activity,
+  AlertOctagon,
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Database,
   RefreshCw,
   Search,
   Server,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 import { api, clearClientCache } from '../lib/api';
 import { baseTooltip, getChartPalette, MONO_AXIS_FONT } from '../lib/chartTheme';
@@ -141,10 +145,11 @@ export function DataStatusView({ snapshotDate, dark }: DataStatusViewProps) {
     [data?.dq_summary, dqTbl],
   );
 
+  const tblCnt = data?.tables.length ?? 30;
   const cov = data?.coverage;
   const kpis = cov
     ? [
-        { label: 'PostgreSQL 体积', value: data.db_size, sub: '28 张 M1–M5 业务表', tone: 'primary' },
+        { label: 'PostgreSQL 体积', value: data.db_size, sub: `${tblCnt} 张 M1–M7 业务表`, tone: 'primary' },
         { label: '基金主表总数', value: fmtInt(cov.total_funds), sub: `存续 ${fmtInt(cov.live_funds)} · 清盘 ${fmtInt(cov.delisted_funds)}`, tone: 'primary' },
         { label: 'M5 指标覆盖', value: fmtInt(cov.metrics_funds ?? 0), sub: `快照日 ${data.snapshot_date ?? '—'}`, tone: 'accent' },
         { label: '任务完成 Key', value: fmtInt(cov.collect_task.ok_keys), sub: `共 ${data.tasks.length} 项 collect_task`, tone: 'neg' },
@@ -186,7 +191,7 @@ export function DataStatusView({ snapshotDate, dark }: DataStatusViewProps) {
               </span>
             </div>
             <p className="mt-0.5 text-[12px] text-[var(--ink-muted)]">
-              实时透视 M1–M5 全部 28 张业务表行数、新鲜度、覆盖率、断点任务进度与数据质量审计
+              实时透视 M1–M7 全部 {tblCnt} 张业务表行数、新鲜度、覆盖率、定时调度与 Tushare 降级告警、数据质量审计
               {data?.refreshed_at ? ` · 刷新于 ${data.refreshed_at}` : ''}
             </p>
           </div>
@@ -219,6 +224,170 @@ export function DataStatusView({ snapshotDate, dark }: DataStatusViewProps) {
           加载数据状态失败：{err}
         </div>
       )}
+
+      {/* M7 Tushare Degradation Alert Banner (never silent!) */}
+      {data?.system_health?.degraded && (() => {
+        const sh = data.system_health;
+        const isCritical = sh.tushare_status === 'failed';
+        const catLabel =
+          sh.category === 'auth'
+            ? 'Token 失效 / 已过期'
+            : sh.category === 'permission'
+              ? '接口权限不足'
+              : '中转服务不可达';
+        return (
+          <div
+            role="alert"
+            data-testid="tushare-degradation-banner"
+            className={`rounded-2xl border-2 px-5 py-4 shadow-sm ${
+              isCritical
+                ? 'border-rose-500/60 bg-rose-50/90 text-rose-950 dark:border-rose-400/50 dark:bg-rose-950/50 dark:text-rose-100'
+                : 'border-amber-500/60 bg-amber-50/95 text-amber-950 dark:border-amber-400/50 dark:bg-amber-950/45 dark:text-amber-100'
+            }`}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <span
+                  className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                    isCritical
+                      ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {isCritical ? <AlertOctagon className="h-5 w-5" /> : <ShieldAlert className="h-5 w-5" />}
+                </span>
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[14.5px] font-bold tracking-[-0.01em]">
+                      {isCritical
+                        ? 'Tushare 主源与 AkShare 降级均异常'
+                        : sh.fallback_active
+                          ? 'Tushare 不可用 · 净值增量已自动降级至 AkShare'
+                          : 'Tushare 主源异常 · 下次每日调度将自动降级至 AkShare'}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10.5px] font-bold ${
+                        isCritical
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-amber-600 text-white dark:bg-amber-400 dark:text-slate-950'
+                      }`}
+                    >
+                      {catLabel}
+                    </span>
+                  </div>
+                  <p className="text-[12.5px] leading-relaxed opacity-90">
+                    <strong className="font-semibold">故障原因：</strong>
+                    <span className="font-mono-num break-all">{sh.reason || 'Tushare 主源请求失败'}</span>
+                  </p>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] tabular-nums opacity-85">
+                    <span>异常起始：{sh.degraded_since ?? '—'}</span>
+                    <span>最近正常：{sh.last_tushare_ok_at ?? '—'}</span>
+                    {sh.fallback_last_run && (
+                      <span>
+                        AkShare 最近降级补位：{sh.fallback_last_run}（写入{' '}
+                        <strong>{fmtInt(sh.fallback_last_rows)}</strong> 行 / {fmtInt(sh.fallback_last_funds)} 只基金
+                        {sh.fallback_dates.length ? ` · 日期 ${sh.fallback_dates.join(', ')}` : ''}）
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1 rounded-xl border border-current/15 bg-white/60 px-3.5 py-2.5 text-[11.5px] leading-relaxed dark:bg-black/25">
+                    <strong>恢复指引：</strong>
+                    {sh.remediation}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* M7 Scheduler & Data-Source Health Strip */}
+      {data?.system_health && (() => {
+        const sh = data.system_health;
+        const srcEntries = Object.entries(sh.latest_nav_sources || {});
+        const statusBadge = (st: string) => {
+          if (st === 'ok') return { label: '正常', cls: 'bg-[var(--neg-soft)] text-[var(--neg)]' };
+          if (st === 'degraded') return { label: '已降级', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300' };
+          if (st === 'failed') return { label: '失败', cls: 'bg-[var(--pos-soft)] text-[var(--pos)]' };
+          if (st === 'skipped') return { label: '非披露期跳过', cls: 'bg-[var(--bg-subtle)] text-[var(--ink-muted)]' };
+          return { label: '待首次运行', cls: 'bg-[var(--bg-subtle)] text-[var(--ink-muted)]' };
+        };
+        const tsBadge =
+          sh.tushare_status === 'ok'
+            ? { label: 'Tushare 正常', cls: 'bg-[var(--neg-soft)] text-[var(--neg)]', ok: true }
+            : sh.tushare_status === 'degraded'
+              ? { label: '已降级 AkShare', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300', ok: false }
+              : sh.tushare_status === 'failed'
+                ? { label: '主备源异常', cls: 'bg-[var(--pos-soft)] text-[var(--pos)]', ok: false }
+                : { label: '待首次巡检', cls: 'bg-[var(--bg-subtle)] text-[var(--ink-muted)]', ok: true };
+        return (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+            {/* Source Health Card */}
+            <div className="surface-card flex flex-col justify-between rounded-2xl px-4 py-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[12px] font-bold text-[var(--ink-primary)]">
+                  {tsBadge.ok ? (
+                    <ShieldCheck className="h-4 w-4 text-[var(--neg)]" />
+                  ) : (
+                    <ShieldAlert className="h-4 w-4 text-amber-500" />
+                  )}
+                  <span>主备数据源状态</span>
+                </div>
+                <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${tsBadge.cls}`}>
+                  {tsBadge.label}
+                </span>
+              </div>
+              <div className="mt-2 space-y-1 text-[11.5px] tabular-nums text-[var(--ink-secondary)]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--ink-muted)]">最新净值日</span>
+                  <span className="font-mono-num font-semibold text-[var(--ink-primary)]">
+                    {sh.latest_nav_date ?? '—'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--ink-muted)]">当日来源分布</span>
+                  <span className="font-mono-num text-[11px]">
+                    {srcEntries.length
+                      ? srcEntries.map(([s, n]) => `${s}: ${fmtInt(n)}`).join(' · ')
+                      : '—'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--ink-muted)]">AkShare 降级累计</span>
+                  <span className="font-mono-num">{fmtInt(sh.fallback_total_rows)} 行</span>
+                </div>
+              </div>
+            </div>
+
+            {/* 3 APScheduler Cron Job Cards */}
+            {sh.scheduler_jobs.map((job) => {
+              const b = statusBadge(job.last_status);
+              return (
+                <div key={job.job_id} className="surface-card flex flex-col justify-between rounded-2xl px-4 py-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[12px] font-bold text-[var(--ink-primary)] truncate">
+                      <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                      <span className="truncate">{job.label}</span>
+                    </div>
+                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${b.cls}`}>
+                      {b.label}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-[11px] text-[var(--ink-muted)]">{job.schedule}</div>
+                  <div className="mt-2 flex items-center justify-between gap-2 text-[11px] tabular-nums text-[var(--ink-secondary)]">
+                    <span className="font-mono-num truncate">
+                      {job.last_key ? `批次 ${job.last_key} · ${fmtInt(job.last_rows)} 行` : '尚未执行'}
+                    </span>
+                    <span className="shrink-0 font-mono-num text-[10.5px] text-[var(--ink-muted)]">
+                      {job.last_finished ? job.last_finished.slice(5, 16) : '—'}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {/* 6 Uniform KPI Cards */}
       {loading && !data ? (
@@ -256,7 +425,7 @@ export function DataStatusView({ snapshotDate, dark }: DataStatusViewProps) {
       <div className="border-b border-[var(--border)]">
         <div className="no-scrollbar flex items-center gap-1 overflow-x-auto">
           {([
-            ['tables', '28 张业务表'],
+            ['tables', `${tblCnt} 张业务表`],
             ['coverage', '覆盖率统计'],
             ['tasks', 'collect_task 进度'],
             ['dq', 'data_quality_issue'],
@@ -282,7 +451,7 @@ export function DataStatusView({ snapshotDate, dark }: DataStatusViewProps) {
         <div className="surface-card rounded-2xl overflow-hidden anim-fade">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-4 py-3">
             <div className="flex flex-wrap items-center gap-1.5">
-              {['全部', 'M1', 'M2', 'M3', 'M4', 'M5'].map((ms) => (
+              {['全部', 'M1', 'M2', 'M3', 'M4', 'M5', 'M7'].map((ms) => (
                 <button
                   key={ms}
                   type="button"
@@ -340,11 +509,11 @@ export function DataStatusView({ snapshotDate, dark }: DataStatusViewProps) {
                     <td className="px-4 py-2.5 text-right font-semibold text-[var(--ink-primary)]">{fmtInt(t.row_count)}</td>
                     <td className="px-4 py-2.5 text-center">
                       <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                        t.count_mode === 'exact'
+                        t.count_mode === '精确'
                           ? 'bg-[var(--neg-soft)] text-[var(--neg)]'
                           : 'bg-[var(--bg-subtle)] text-[var(--ink-muted)]'
                       }`}>
-                        {t.count_mode === 'exact' ? '精确' : 'PG估算'}
+                        {t.count_mode}
                       </span>
                     </td>
                     <td className="px-4 py-2.5 text-right font-mono-num text-[var(--ink-secondary)]">{t.latest_biz_date}</td>

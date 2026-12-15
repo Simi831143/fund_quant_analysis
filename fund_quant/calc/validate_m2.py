@@ -33,9 +33,9 @@ from datetime import date, timedelta
 import pandas as pd
 from sqlalchemy import select, text
 
-from ..collect.upsert import upsert
 from ..db import get_engine
 from ..models import DataQualityIssue, Fund, FundDividend, FundNav, FundNavAdj, FundSplit, TradeCalendar
+from ..persistence import upsert
 from .nav_adj import (
     AMORTIZED_COST_FUND_TYPES,
     DEFAULT_CALC_VERSION,
@@ -643,7 +643,7 @@ def validate_single_fund(
 
 
 def check_nav_coverage(codes: list[str] | None = None) -> list[dict]:
-    """Flag live funds (`status='L'`) and NULL-status funds with 0 rows in `fund_nav`."""
+    """Flag funds missing NAV, allowing published money yields for live funds."""
     eng = get_engine()
     where_clause = ""
     params: dict = {}
@@ -653,10 +653,20 @@ def check_nav_coverage(codes: list[str] | None = None) -> list[dict]:
 
     sql = text(f"""
         SELECT f.ts_code, f.name, f.fund_type, f.market, f.status,
-               f.found_date, f.issue_date, f.delist_date, f.purc_startdate
+               f.found_date, f.issue_date, f.delist_date, f.purc_startdate,
+               s.raw_kv->>'nav_coverage_note' AS issuer_note
         FROM fund f
+        LEFT JOIN fund_meta_supplement s ON s.ts_code = f.ts_code
+          AND s.source = 'issuer_notice' AND s.name = f.name AND s.found_date = f.found_date
         WHERE NOT EXISTS (SELECT 1 FROM fund_nav n WHERE n.ts_code = f.ts_code)
           AND (f.status = 'L' OR f.status IS NULL)
+          AND (f.status IS NULL OR (
+              (f.found_date IS NULL OR f.found_date <= CURRENT_DATE)
+              AND NOT EXISTS (
+                  SELECT 1 FROM fund_money_yield y WHERE y.ts_code = f.ts_code
+                    AND (y.income_per_10k IS NOT NULL OR y.yield_7d_pct IS NOT NULL)
+              )
+          ))
           {where_clause}
         ORDER BY f.ts_code
     """)
@@ -671,9 +681,11 @@ def check_nav_coverage(codes: list[str] | None = None) -> list[dict]:
                 elif r["found_date"] >= today - timedelta(days=14):
                     reasons.append(f"newly founded ({r['found_date']})")
                 else:
-                    reasons.append(f"founded {r['found_date']}, Tushare fund_nav returned 0 rows")
+                    reasons.append(f"founded {r['found_date']}, no stored NAV or money yield")
                 if r["delist_date"] is not None:
                     reasons.append(f"delist_date={r['delist_date']}")
+                if r["issuer_note"]:
+                    reasons.append(r["issuer_note"])
                 reasons.append(f"market={r['market']} fund_type={r['fund_type']}")
                 issues.append({
                     "table_name": "fund",

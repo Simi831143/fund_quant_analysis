@@ -5,6 +5,8 @@ Zero database writes, zero external network calls.
 """
 from __future__ import annotations
 
+import argparse
+
 import subprocess
 import sys
 import time
@@ -20,17 +22,10 @@ from fund_quant.collect.market import (
 )
 from fund_quant.config import settings
 from fund_quant.db import get_engine
+from fund_quant.calc.nav_acceptance import check_nav_inputs
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# M2 audited baseline invariants (must remain 100% untouched)
-M2_FUND_NAV_COUNT = 38_961_474
-M2_FUND_NAV_SUM_UNIT = "54895406.961828"
-M2_FUND_NAV_SUM_ACCUM = "49710064.696508"
-M2_FUND_NAV_MAX_FETCH = "2026-12-03 11:27:05.668844+08"
-M2_V2_COUNT = 38_961_474
-M2_V2_NONNULL = 34_624_308
-M2_V2_SUM_ADJ = "49623666.465027"
 
 M4_TABLES = [
     "index_basic",
@@ -42,6 +37,9 @@ M4_TABLES = [
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--frozen-nav-snapshot", action="store_true")
+    args = parser.parse_args()
     t0 = time.time()
     eng = get_engine()
     checks: list[tuple[str, bool, str]] = []
@@ -141,34 +139,8 @@ def main() -> int:
 
         print("\n=== 6. Strict M4 acceptance assertions ===")
 
-        # 1. M2 invariants untouched
-        fn = c.execute(text("""
-            SELECT count(*)::bigint AS cnt,
-                   sum(unit_nav)::text AS su,
-                   sum(accum_nav)::text AS sa,
-                   to_char(max(fetched_at) AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS.US') || '+08' AS mf
-            FROM fund_nav
-        """)).one()
-        v2 = c.execute(text("""
-            SELECT count(*)::bigint AS cnt,
-                   count(adj_nav)::bigint AS nn,
-                   sum(adj_nav)::text AS sa
-            FROM fund_nav_adj WHERE calc_version = 'v2'
-        """)).one()
-        ok1 = (
-            fn.cnt == M2_FUND_NAV_COUNT
-            and fn.su == M2_FUND_NAV_SUM_UNIT
-            and fn.sa == M2_FUND_NAV_SUM_ACCUM
-            and fn.mf == M2_FUND_NAV_MAX_FETCH
-            and v2.cnt == M2_V2_COUNT
-            and v2.nn == M2_V2_NONNULL
-            and v2.sa == M2_V2_SUM_ADJ
-        )
-        record(
-            "1. M2 raw fund_nav & fund_nav_adj(v2) invariants untouched",
-            ok1,
-            f"fund_nav={fn.cnt}, v2={v2.cnt}(nonnull={v2.nn}, sum={v2.sa})",
-        )
+        title, ok, detail = check_nav_inputs(c, frozen_snapshot=args.frozen_nav_snapshot)
+        record(f"1. {title}", ok, detail)
 
         # 2. All 5 M4 tables populated
         empty = [t for t, n in tbl_counts.items() if n == 0]

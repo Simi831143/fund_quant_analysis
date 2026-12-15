@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Iterable
 
@@ -109,6 +110,7 @@ def compute_premium_discount_df(
 def calculate_etf_premium_discount(
     *,
     codes: Iterable[str] | None = None,
+    min_date: date | None = None,
     calc_version: str = DEFAULT_CALC_VERSION,
     outlier_threshold: Decimal = PREMIUM_OUTLIER_THRESHOLD,
     batch_size: int = 200,
@@ -118,61 +120,110 @@ def calculate_etf_premium_discount(
 
     Joins `etf_daily` against `fund_nav` by `(ts_code, trade_date)` using the `(ts_code, nav_date)`
     primary key per batch of `batch_size` funds, avoiding full-table scan on 38.9M `fund_nav` rows.
+    When `min_date` is provided (M7 daily incremental mode), filters via `ix_etf_daily_trade_date`
+    in a single fast atomic transaction (<1s for 5 recent days).
     """
     t0 = time.time()
     eng = engine or get_engine()
+
+    def prune_invalid_inputs(conn, scope: str, params: dict) -> int:
+        result = conn.execute(text(f"""
+            DELETE FROM etf_premium_discount p
+            WHERE p.calc_version = :ver AND {scope}
+              AND (
+                SELECT 1
+                FROM etf_daily e
+                JOIN fund_nav n ON n.ts_code = e.ts_code AND n.nav_date = e.trade_date
+                WHERE e.ts_code = p.ts_code AND e.trade_date = p.trade_date
+                  AND e.has_quote AND e.close > 0 AND n.unit_nav > 0
+                LIMIT 1
+              ) IS NULL
+        """), params)
+        return max(0, result.rowcount)
+
+    def build_upsert_sql(extra_where: str = ""):
+        return text(f"""
+            INSERT INTO etf_premium_discount (
+                ts_code, trade_date, calc_version, close, unit_nav,
+                premium_rate, adj_close, is_outlier, calculated_at
+            )
+            SELECT
+                e.ts_code,
+                e.trade_date,
+                :ver AS calc_version,
+                e.close,
+                n.unit_nav,
+                round((e.close / n.unit_nav) - 1, 8) AS premium_rate,
+                CASE WHEN e.adj_factor IS NOT NULL AND e.adj_factor > 0
+                     THEN round(e.close * e.adj_factor, 6)
+                     ELSE NULL END AS adj_close,
+                (abs((e.close / n.unit_nav) - 1) > :thr) AS is_outlier,
+                now() AS calculated_at
+            FROM etf_daily e
+            JOIN fund_nav n
+              ON n.ts_code = e.ts_code
+             AND n.nav_date = e.trade_date
+            WHERE {extra_where}
+              e.trade_date >= :min_d
+              AND e.has_quote = true
+              AND e.close IS NOT NULL AND e.close > 0
+              AND n.unit_nav IS NOT NULL AND n.unit_nav > 0
+            ON CONFLICT (ts_code, trade_date, calc_version) DO UPDATE SET
+                close         = EXCLUDED.close,
+                unit_nav      = EXCLUDED.unit_nav,
+                premium_rate  = EXCLUDED.premium_rate,
+                adj_close     = EXCLUDED.adj_close,
+                is_outlier    = EXCLUDED.is_outlier,
+                calculated_at = now()
+        """)
+
+    if min_date is not None and codes is None:
+        inc_sql = build_upsert_sql()
+        with eng.begin() as c:
+            params = {"ver": calc_version, "thr": outlier_threshold, "min_d": min_date}
+            rows_removed = prune_invalid_inputs(c, "p.trade_date >= :min_d", params)
+            res = c.execute(inc_sql, params)
+            total_upserted = max(0, int(res.rowcount or 0))
+        summary = {
+            "calc_version": calc_version,
+            "min_date": min_date.isoformat(),
+            "outlier_threshold": str(outlier_threshold),
+            "rows_upserted": total_upserted,
+            "rows_removed": rows_removed,
+            "elapsed_s": round(time.time() - t0, 2),
+        }
+        log.info("calculate_etf_premium_discount (incremental) done: %s", summary)
+        return summary
+
     if codes is None:
         with eng.connect() as c:
             code_list = [
                 r[0] for r in c.execute(
-                    text("SELECT DISTINCT ts_code FROM etf_daily WHERE has_quote ORDER BY ts_code")
+                    text("""
+                        SELECT ts_code FROM etf_daily WHERE has_quote
+                        UNION SELECT ts_code FROM etf_premium_discount WHERE calc_version = :ver
+                        ORDER BY ts_code
+                    """), {"ver": calc_version}
                 ).fetchall()
             ]
     else:
         code_list = sorted({str(x).strip() for x in codes if str(x).strip()})
 
-    upsert_sql = text("""
-        INSERT INTO etf_premium_discount (
-            ts_code, trade_date, calc_version, close, unit_nav,
-            premium_rate, adj_close, is_outlier, calculated_at
-        )
-        SELECT
-            e.ts_code,
-            e.trade_date,
-            :ver AS calc_version,
-            e.close,
-            n.unit_nav,
-            round((e.close / n.unit_nav) - 1, 8) AS premium_rate,
-            CASE WHEN e.adj_factor IS NOT NULL AND e.adj_factor > 0
-                 THEN round(e.close * e.adj_factor, 6)
-                 ELSE NULL END AS adj_close,
-            (abs((e.close / n.unit_nav) - 1) > :thr) AS is_outlier,
-            now() AS calculated_at
-        FROM etf_daily e
-        JOIN fund_nav n
-          ON n.ts_code = e.ts_code
-         AND n.nav_date = e.trade_date
-        WHERE e.ts_code = ANY(:codes)
-          AND e.has_quote = true
-          AND e.close IS NOT NULL AND e.close > 0
-          AND n.unit_nav IS NOT NULL AND n.unit_nav > 0
-        ON CONFLICT (ts_code, trade_date, calc_version) DO UPDATE SET
-            close         = EXCLUDED.close,
-            unit_nav      = EXCLUDED.unit_nav,
-            premium_rate  = EXCLUDED.premium_rate,
-            adj_close     = EXCLUDED.adj_close,
-            is_outlier    = EXCLUDED.is_outlier,
-            calculated_at = now()
-    """)
+    upsert_sql = build_upsert_sql("e.ts_code = ANY(:codes) AND")
 
     total_upserted = 0
+    rows_removed = 0
     for start in range(0, len(code_list), batch_size):
         batch = code_list[start:start + batch_size]
         with eng.begin() as c:
-            res = c.execute(
-                upsert_sql,
-                {"ver": calc_version, "thr": outlier_threshold, "codes": batch},
+            params = {
+                "ver": calc_version, "thr": outlier_threshold,
+                "codes": batch, "min_d": min_date or date.min,
+            }
+            rows_removed += prune_invalid_inputs(
+                c, "p.ts_code = ANY(:codes) AND p.trade_date >= :min_d", params,
             )
+            res = c.execute(upsert_sql, params)
             total_upserted += max(0, int(res.rowcount or 0))
         done = min(start + batch_size, len(code_list))
         if done % 600 == 0 or done == len(code_list):
@@ -199,6 +250,7 @@ def calculate_etf_premium_discount(
         "outlier_threshold": str(outlier_threshold),
         "input_funds": len(code_list),
         "rows_upserted": total_upserted,
+        "rows_removed": rows_removed,
         "total_rows": int(row.total_rows),
         "total_funds": int(row.total_funds),
         "outlier_rows": int(row.outlier_rows),

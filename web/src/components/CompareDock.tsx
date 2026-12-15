@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, GitCompareArrows, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, GitCompareArrows, Plus, Search, Sparkles, Star, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { getSeriesColors, truncateName } from '../lib/format';
 import type { ComparePreset, SearchHit } from '../types';
@@ -7,6 +7,7 @@ import type { ComparePreset, SearchHit } from '../types';
 interface CompareDockProps {
   codes: string[];
   nameMap: Record<string, string>;
+  watchlistCodes: string[];
   maxCompare: number;
   presets: ComparePreset[];
   isCompareMode: boolean;
@@ -15,6 +16,7 @@ interface CompareDockProps {
   onRemoveCode: (code: string) => void;
   onAddCode: (code: string, name?: string) => void;
   onApplyPreset: (codes: string[]) => void;
+  onCompareWatchlist: () => void;
   onClear: () => void;
   onToggleMode: () => void;
 }
@@ -22,6 +24,7 @@ interface CompareDockProps {
 export function CompareDock({
   codes,
   nameMap,
+  watchlistCodes,
   maxCompare,
   presets,
   isCompareMode,
@@ -30,6 +33,7 @@ export function CompareDock({
   onRemoveCode,
   onAddCode,
   onApplyPreset,
+  onCompareWatchlist,
   onClear,
   onToggleMode,
 }: CompareDockProps) {
@@ -85,6 +89,22 @@ export function CompareDock({
               style={{ boxShadow: 'var(--shadow-modal)' }}
             >
               <div className="border-b border-[var(--border)] px-3.5 py-2.5">
+                {watchlistCodes.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCompareWatchlist();
+                      setPopOpen(false);
+                    }}
+                    className="mb-2.5 flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-left transition-all hover:brightness-95"
+                  >
+                    <span className="flex items-center gap-1.5 text-[11.5px] font-bold text-[var(--warn)]">
+                      <Star className="h-3.5 w-3.5 fill-current" />
+                      <span>一键对比我的自选（前 {Math.min(maxCompare, watchlistCodes.length)} 只）</span>
+                    </span>
+                    <ArrowRight className="h-3.5 w-3.5 text-[var(--warn)]" />
+                  </button>
+                )}
                 <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-muted)]">
                   <Sparkles className="h-3 w-3 text-[var(--accent)]" />
                   <span>一键示例组合</span>

@@ -17,6 +17,7 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 
+from ...domain import MONEY_FUND_TYPES
 from ..queries import cached_fund_picker_options, cached_screener_page, cached_snapshot_meta
 from ..style import NEG_COLOR, PALETTE, POS_COLOR, render_notice
 from ..transforms import (
@@ -573,7 +574,7 @@ def render(*, default_layout: str | None = None) -> None:
         st.session_state["scr_page"] = 1
         df, total = cached_screener_page(**{**query_kwargs, "offset": 0})
 
-    is_money_only = bool(fund_types) and set(fund_types).issubset({"货币型", "短期理财债券型"})
+    is_money_only = bool(fund_types) and set(fund_types).issubset(MONEY_FUND_TYPES)
     win_short = SHORT_WIN_LABELS.get(window, window)
 
     def _render_list_pane(*, wide: bool) -> None:

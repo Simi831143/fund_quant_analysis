@@ -42,6 +42,8 @@ API_SERVER_CAPS: dict[str, int] = {
     "index_global": 2000,     # probed >= 1739
     "shibor": 2000,           # probed exact cap = 2000
     "shibor_lpr": 2000,       # conservative cap (~250 monthly rows since 2013)
+    "stock_basic": 5000,      # probed paged cleanly at 2000 (~5,929 A-shares L+D)
+    "hk_basic": 2000,         # probed paged cleanly at 2000 (~3,570 HK stocks L+D)
 }
 
 API_PAGE_LIMITS: dict[str, int] = {
@@ -60,6 +62,8 @@ API_PAGE_LIMITS: dict[str, int] = {
     "index_global": 2000,
     "shibor": 2000,
     "shibor_lpr": 2000,
+    "stock_basic": 2000,
+    "hk_basic": 2000,
 }
 
 DEFAULT_PAGE = 2000
@@ -88,6 +92,7 @@ _AUTH_ERROR_PATTERNS = (
     "invalid token",
     "token expired",
     "token is invalid",
+    "tushare_token not set",
 )
 _PERM_ERROR_PATTERNS = (
     "请联系管理员添加此权限",
